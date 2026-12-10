@@ -1,9 +1,11 @@
 /**
  * @fileoverview Strategy registry for modular progression systems (SPEC §3.6).
- * Phase 1 registers `simple_level`; Phase 2 will register `power_scaling` and `stat_skill`.
+ * Registers all 3 progression strategies: power_scaling, stat_skill, and simple_level.
  */
 
+import { powerScalingStrategy } from './power-scaling.js';
 import { simpleLevelStrategy } from './simple-level.js';
+import { statSkillStrategy } from './stat-skill.js';
 
 /**
  * @typedef {Object} ProgressionStrategy
@@ -13,11 +15,15 @@ import { simpleLevelStrategy } from './simple-level.js';
  * @property {(playerState: Record<string, any>, checkRequest?: Record<string, any>, options?: Record<string, any>) => { successTier: string, rollDetails: Record<string, any>, mechanicalSummary: string }} resolveCheck
  * @property {(playerState: Record<string, any>, delta?: Record<string, any>, context?: Record<string, any>) => { updatedState: Record<string, any>, notifications: string[] }} applyDelta
  * @property {() => string} formatTier0Rules
- * @property {(playerState: Record<string, any>) => string} formatTier3Summary
+ * @property {(playerState: Record<string, any>, powerSystem?: Record<string, any>) => string} formatTier3Summary
  */
 
 /** @type {Map<string, ProgressionStrategy>} */
-const registry = new Map([[simpleLevelStrategy.id, simpleLevelStrategy]]);
+const registry = new Map([
+    [powerScalingStrategy.id, powerScalingStrategy],
+    [statSkillStrategy.id, statSkillStrategy],
+    [simpleLevelStrategy.id, simpleLevelStrategy],
+]);
 
 /**
  * Registers a progression strategy module.
@@ -32,7 +38,7 @@ export function registerProgressionStrategy(mode, strategy) {
 }
 
 /**
- * Checks whether a progression mode is registered in the current phase.
+ * Checks whether a progression mode is registered.
  * @param {string} mode
  * @returns {boolean}
  */

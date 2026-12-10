@@ -1,10 +1,11 @@
 /**
  * @fileoverview Entrypoint for st-adventure-mode (SillyTavern third-party extension).
  * Wires SillyTavern hooks through src/st-bridge.js, enforces dormant unbound-chat isolation,
- * runs 4-tier prompt assembly, async sidecar extraction with fallback retry, and mobile UI shell.
+ * runs 4-tier prompt assembly, async sidecar extraction, Epoch Flush compaction, and mobile UI shell.
  */
 
 import { assemblePromptStack, parseCyoaChoices } from './src/prompt/assembler.js';
+import { executeEpochFlush, shouldTriggerEpochFlush } from './src/prompt/epoch-flush.js';
 import { applyValidatedDelta, extractTurnDelta } from './src/prompt/sidecar.js';
 import { createSTBridge, EXTENSION_KEY, PROMPT_TYPES, ST_EVENTS } from './src/st-bridge.js';
 import { createCampaignStore } from './src/state/store.js';
@@ -15,6 +16,8 @@ import { renderSettingsLauncher } from './src/ui/settings-launcher.js';
 import { createBagTabRenderer } from './src/ui/tabs/bag-tab.js';
 import { renderCharacterTab } from './src/ui/tabs/character-tab.js';
 import { createCodexTabRenderer, renderWorldPreviewTab } from './src/ui/tabs/codex-tab.js';
+import { mountPersonaWizard } from './src/ui/wizards/persona-wizard.js';
+import { mountWorldWizard } from './src/ui/wizards/world-wizard.js';
 
 /**
  * Bootstraps an isolated instance of Adventure Mode against a live or mock STBridge.
@@ -41,11 +44,17 @@ export function initAdventureMode(options = {}) {
     let sheet = null;
     /** @type {string | null} */
     let lastRollSummaryForNextMsg = null;
+    /** @type {'world' | 'persona' | null} */
+    let activeWizard = null;
 
     function showToast(opts) {
-        if (hud) {
-            hud.showToast(opts);
-        }
+        hud?.showToast(opts);
+    }
+
+    function openWizard(kind) {
+        activeWizard = kind;
+        mountUiShell();
+        sheet?.openTab(kind === 'world' ? 'codex' : 'character', 'expanded');
     }
 
     function unmountUiShell() {
@@ -57,6 +66,7 @@ export function initAdventureMode(options = {}) {
         actionStrip = null;
         sheet = null;
         rootEl = null;
+        activeWizard = null;
         if (typeof document !== 'undefined') {
             document.body?.classList.remove('stam-active-chat');
             document.querySelectorAll('.stam-event-chip').forEach((el) => el.remove());
@@ -64,28 +74,92 @@ export function initAdventureMode(options = {}) {
         bridge.setExtensionPrompt(EXTENSION_KEY, '', PROMPT_TYPES.NONE);
     }
 
+    async function runEpochFlush(campaignId, reason = 'manual') {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const settings = store.getSettings();
+        const res = await executeEpochFlush({
+            campaign,
+            chatMessages: bridge.getChatMessages(),
+            generateRaw: (req) => bridge.generateRaw(req),
+            settings,
+            reason,
+            allowDeterministicFallback: reason === 'manual',
+        });
+
+        if (!res.ok) {
+            console.warn('[st-adventure-mode] Epoch flush failed:', res.error);
+            showToast({
+                message: 'Epoch compaction failed. State preserved.',
+                tone: 'error',
+                actionLabel: 'Retry',
+                onAction: () => void runEpochFlush(campaignId, reason),
+            });
+            return;
+        }
+
+        store.updateCampaign(campaignId, () => res.updatedCampaign);
+        const promotedMsg = res.promotedNpcIds.length
+            ? ` · ${res.promotedNpcIds.length} NPC book(s) promoted`
+            : '';
+        showToast({
+            message: `Epoch ${res.checkpoint.epoch} compacted & checkpointed${promotedMsg}`,
+            tone: 'ok',
+        });
+    }
+
     function mountUiShell() {
         if (!mountParent || rootEl) return;
         rootEl = document.createElement('div');
         rootEl.className = 'stam-root';
         mountParent.append(rootEl);
-        if (typeof document !== 'undefined') {
-            document.body?.classList.add('stam-active-chat');
-        }
+        if (typeof document !== 'undefined') document.body?.classList.add('stam-active-chat');
 
         const anchors = bridge.getDomAnchors();
-
         sheet = createBottomSheetController({
             rootEl,
+            onBeforeTabSelect() {
+                activeWizard = null;
+            },
             onRenderTab(tabId, contentEl) {
                 const campaign = store.getBoundCampaign();
+                if (activeWizard === 'world') {
+                    mountWorldWizard(contentEl, {
+                        store,
+                        bridge,
+                        onToast: showToast,
+                        onCancel: () => {
+                            activeWizard = null;
+                            sheet?.openTab('codex', 'peek');
+                        },
+                        onComplete: (_created, openPersona) => {
+                            activeWizard = openPersona ? 'persona' : null;
+                            sheet?.openTab(openPersona ? 'character' : 'codex', openPersona ? 'expanded' : 'peek');
+                        },
+                    });
+                    return;
+                }
                 if (!campaign) return;
+                if (activeWizard === 'persona') {
+                    mountPersonaWizard(contentEl, {
+                        campaign,
+                        store,
+                        bridge,
+                        onToast: showToast,
+                        onDone: () => {
+                            activeWizard = null;
+                            sheet?.openTab('character', 'peek');
+                        },
+                    });
+                    return;
+                }
                 if (tabId === 'character') {
                     renderCharacterTab(contentEl, {
                         campaign,
                         store,
                         onToast: showToast,
                         onStageRoll: (roll) => store.setPendingRoll(roll),
+                        onOpenPersonaWizard: () => openWizard('persona'),
                     });
                 } else if (tabId === 'bag') {
                     renderBagTab(contentEl, {
@@ -97,7 +171,14 @@ export function initAdventureMode(options = {}) {
                 } else if (tabId === 'world') {
                     renderWorldPreviewTab(contentEl, { campaign });
                 } else {
-                    renderCodexTab(contentEl, { campaign, store, onToast: showToast });
+                    renderCodexTab(contentEl, {
+                        campaign,
+                        store,
+                        onToast: showToast,
+                        onManualEpochFlush: () => void runEpochFlush(campaign.campaignId, 'manual'),
+                        onOpenWorldWizard: () => openWizard('world'),
+                        onOpenPersonaWizard: () => openWizard('persona'),
+                    });
                 }
             },
         });
@@ -106,22 +187,19 @@ export function initAdventureMode(options = {}) {
             rootEl,
             scrollContainer: anchors.chatContainer,
             onOpenTab(tabId) {
+                activeWizard = null;
                 sheet?.openTab(tabId, 'peek');
             },
         });
 
         actionStrip = createActionStripController({
             rootEl,
-            onSelectChoice(text, autoSend) {
-                bridge.setChatInput(text, autoSend);
-            },
+            onSelectChoice: (text, autoSend) => bridge.setChatInput(text, autoSend),
             onStageRoll(rollResult) {
                 store.setPendingRoll(rollResult);
                 showToast({ message: `Rolled: ${rollResult.mechanicalSummary}`, tone: 'ok' });
             },
-            onClearRoll() {
-                store.setPendingRoll(null);
-            },
+            onClearRoll: () => store.setPendingRoll(null),
             onTogglePlayMode() {
                 const active = store.getBoundCampaign();
                 if (!active) return;
@@ -132,6 +210,7 @@ export function initAdventureMode(options = {}) {
                 showToast({ message: `Switched to ${nextMode.toUpperCase()} mode`, tone: 'info' });
             },
             onOpenTab(tabId) {
+                activeWizard = null;
                 sheet?.openTab(tabId, 'peek');
             },
         });
@@ -146,8 +225,7 @@ export function initAdventureMode(options = {}) {
             if (!msgEl) continue;
             renderEventChip(msgEl, chip, {
                 onUndo(msgIdx) {
-                    const ok = store.undoMessageDelta(campaign.campaignId, msgIdx);
-                    if (ok) {
+                    if (store.undoMessageDelta(campaign.campaignId, msgIdx)) {
                         showToast({ message: 'Reverted turn state changes.', tone: 'warn' });
                     }
                 },
@@ -160,33 +238,36 @@ export function initAdventureMode(options = {}) {
         const sendForm = bridge.getDomAnchors().sendForm;
         if (!sendForm) return;
         const h = Math.round(sendForm.getBoundingClientRect().height);
-        if (h >= 36) {
-            document.documentElement.style.setProperty('--stam-send-bar-height', `${h}px`);
-        }
+        if (h >= 36) document.documentElement.style.setProperty('--stam-send-bar-height', `${h}px`);
     }
 
     function syncUi() {
         const campaign = store.getBoundCampaign();
         renderSettingsLauncher(bridge.getDomAnchors().settingsContainer, {
             store,
-            onOpenSaves: () => sheet?.openTab('codex', 'peek'),
+            onOpenSaves: () => {
+                activeWizard = null;
+                sheet?.openTab('codex', 'peek');
+            },
         });
-        if (!campaign) {
+        if (!campaign && activeWizard !== 'world') {
             unmountUiShell();
             return;
         }
         mountUiShell();
         syncSendBarOffset();
-        const settings = store.getSettings();
-        hud?.render(campaign);
-        actionStrip?.update({
-            campaign,
-            choices: store.getLatestChoices(),
-            pendingRoll: store.getPendingRoll(),
-            autoSend: Boolean(settings.autoSendChoiceChips),
-        });
-        sheet?.refreshActiveTab();
-        syncEventChipsForBoundCampaign();
+        if (campaign) {
+            const settings = store.getSettings();
+            hud?.render(campaign);
+            actionStrip?.update({
+                campaign,
+                choices: store.getLatestChoices(),
+                pendingRoll: store.getPendingRoll(),
+                autoSend: Boolean(settings.autoSendChoiceChips),
+            });
+            syncEventChipsForBoundCampaign();
+        }
+        if (!activeWizard) sheet?.refreshActiveTab();
     }
 
     async function runSidecarForTurn(campaignId, messageIndex, recentTurns, rollSummary) {
@@ -207,14 +288,8 @@ export function initAdventureMode(options = {}) {
                 message: 'Sidecar state update failed. Chat unaffected.',
                 tone: 'error',
                 actionLabel: 'Retry',
-                onAction: () => {
-                    void runSidecarForTurn(
-                        campaignId,
-                        messageIndex,
-                        result.retryPayload.recentTurns,
-                        rollSummary,
-                    );
-                },
+                onAction: () =>
+                    void runSidecarForTurn(campaignId, messageIndex, result.retryPayload.recentTurns, rollSummary),
             });
             return;
         }
@@ -227,37 +302,35 @@ export function initAdventureMode(options = {}) {
         });
         store.updateCampaign(campaignId, () => applied.updatedCampaign);
         store.recordUndoEntry(campaignId, messageIndex, applied.undoSnapshot, applied.chipSummary);
-        if (applied.notifications.some((n) => n.startsWith('Level Up!'))) {
+        if (applied.notifications.some((n) => n.startsWith('Level Up!') || n.startsWith('Breakthrough!'))) {
             showToast({ message: applied.notifications.join(' · '), tone: 'ok' });
+        }
+
+        const trigger = shouldTriggerEpochFlush(applied.updatedCampaign, settings);
+        if (trigger.triggered) {
+            await runEpochFlush(campaignId, trigger.reason ?? 'turn_threshold');
         }
     }
 
-    // Subscribe to reactive store updates
     const unsubStore = store.subscribe(() => syncUi());
-
-    // Subscribe to SillyTavern lifecycle hooks via st-bridge
     const unsubs = [
         bridge.on(ST_EVENTS.CHAT_CHANGED, () => {
             lastRollSummaryForNextMsg = null;
+            activeWizard = null;
             store.handleChatChanged();
         }),
-
         bridge.on(ST_EVENTS.CHAT_COMPLETION_PROMPT_READY, (eventData) => {
             const campaign = store.getBoundCampaign();
             if (!campaign || !eventData || !Array.isArray(eventData.chat)) return;
-
             const settings = store.getSettings();
             const cacheMode =
                 settings.cacheControlMode === 'auto'
                     ? bridge.detectCacheControlMode()
                     : settings.cacheControlMode;
-            const pendingRoll = eventData.dryRun
-                ? store.getPendingRoll()
-                : store.consumePendingRoll();
+            const pendingRoll = eventData.dryRun ? store.getPendingRoll() : store.consumePendingRoll();
             if (!eventData.dryRun && pendingRoll) {
                 lastRollSummaryForNextMsg = pendingRoll.mechanicalSummary;
             }
-
             const assembled = assemblePromptStack(
                 campaign,
                 eventData.chat,
@@ -266,58 +339,50 @@ export function initAdventureMode(options = {}) {
             );
             eventData.chat.splice(0, eventData.chat.length, ...assembled.messages);
         }),
-
         bridge.on(ST_EVENTS.MESSAGE_RECEIVED, async (messageIndex) => {
             const campaign = store.getBoundCampaign();
             if (!campaign) return;
             const chat = bridge.getChatMessages();
             const resolvedIndex =
                 typeof messageIndex === 'number' ? messageIndex : Math.max(0, chat.length - 1);
-            const latestMsg = chat[resolvedIndex];
-            const msgText = String(latestMsg?.mes ?? latestMsg?.content ?? '');
-
-            const parsedChoices = parseCyoaChoices(msgText);
-            store.setLatestChoices(parsedChoices.choices);
-
+            const msgText = String(chat[resolvedIndex]?.mes ?? chat[resolvedIndex]?.content ?? '');
+            store.setLatestChoices(parseCyoaChoices(msgText).choices);
             const rollSummary = lastRollSummaryForNextMsg;
             lastRollSummaryForNextMsg = null;
 
-            const settings = store.getSettings();
-            if (!settings.sidecarEnabled) {
+            if (!store.getSettings().sidecarEnabled) {
                 if (rollSummary) {
                     const applied = applyValidatedDelta(campaign, {}, {
                         messageIndex: resolvedIndex,
                         pendingRollSummary: rollSummary,
                     });
-                    store.recordUndoEntry(
-                        campaign.campaignId,
-                        resolvedIndex,
-                        applied.undoSnapshot,
-                        applied.chipSummary,
-                    );
+                    store.recordUndoEntry(campaign.campaignId, resolvedIndex, applied.undoSnapshot, applied.chipSummary);
                 }
                 return;
             }
-
             const recentTurns = chat.slice(Math.max(0, resolvedIndex - 1), resolvedIndex + 1).map((m) => ({
                 role: m.is_user ? 'user' : (m.role ?? 'assistant'),
                 content: String(m.mes ?? m.content ?? ''),
             }));
             await runSidecarForTurn(campaign.campaignId, resolvedIndex, recentTurns, rollSummary);
         }),
-
         bridge.on(ST_EVENTS.MESSAGE_DELETED, (idx) => typeof idx === 'number' && store.handleMessageDeletedOrSwiped(idx)),
         bridge.on(ST_EVENTS.MESSAGE_SWIPED, (idx) => typeof idx === 'number' && store.handleMessageDeletedOrSwiped(idx)),
     ];
 
     syncUi();
-
     return {
         bridge,
         store,
         syncUi,
         showToast,
-        openTab: (tabId, stage = 'peek') => sheet?.openTab(tabId, stage),
+        runEpochFlush,
+        openWorldWizard: () => openWizard('world'),
+        openPersonaWizard: () => openWizard('persona'),
+        openTab: (tabId, stage = 'peek') => {
+            activeWizard = null;
+            sheet?.openTab(tabId, stage);
+        },
         getSheetState: () => sheet?.getState() ?? { stage: 'closed', activeTab: 'character' },
         destroy() {
             unsubStore();
@@ -337,18 +402,14 @@ export function onDisable() {
 
 export function onClean() {
     const bridge = createSTBridge();
-    const root = bridge.getExtensionSettings();
-    delete root[EXTENSION_KEY];
+    delete bridge.getExtensionSettings()[EXTENSION_KEY];
     bridge.saveSettingsDebounced();
     onDisable();
 }
 
-// Auto-initialize when loaded inside a live SillyTavern runtime (detected via st-bridge)
 const autoBridge = createSTBridge();
 if (autoBridge.isConnected()) {
     autoBridge.on(ST_EVENTS.APP_READY, () => {
-        if (!liveInstance) {
-            liveInstance = initAdventureMode({ bridge: autoBridge });
-        }
+        if (!liveInstance) liveInstance = initAdventureMode({ bridge: autoBridge });
     });
 }

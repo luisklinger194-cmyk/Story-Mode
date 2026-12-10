@@ -3,13 +3,16 @@
  * and schema validation for all untrusted LLM payloads and imported campaign files.
  */
 
+import { createNpcMemoryBook } from '../engine/memory-books.js';
+import { powerScalingStrategy } from '../engine/progression/power-scaling.js';
+import { statSkillStrategy } from '../engine/progression/stat-skill.js';
+
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const PLAY_MODES = new Set(['ttrpg', 'cyoa']);
 const PROGRESSION_MODES = new Set(['simple_level', 'stat_skill', 'power_scaling']);
 const ITEM_CATEGORIES = new Set(['weapon', 'armor', 'consumable', 'key', 'misc']);
 const ITEM_RARITIES = new Set(['common', 'uncommon', 'rare', 'epic', 'legendary']);
 const ENCUMBRANCE_MODES = new Set(['slots', 'weight']);
-const INVENTORY_OPS = new Set(['add', 'remove', 'consume', 'equip', 'unequip']);
 const LAW_SEVERITIES = new Set(['fine', 'confiscation', 'imprisonment', 'execution']);
 
 /**
@@ -209,6 +212,56 @@ export function validateSimpleLevelState(raw) {
 export { validateSidecarDelta } from './delta-validator.js';
 
 /**
+ * Validates and normalizes a PowerFramework (SPEC §3.2).
+ * @param {unknown} raw
+ * @returns {{ ok: true, value: Record<string, any> } | { ok: false, errors: string[] }}
+ */
+export function validatePowerSystem(raw) {
+    if (!isPlainObject(raw)) {
+        return { ok: false, errors: ['Power system must be an object.'] };
+    }
+    const clean = sanitizeJsonValue(raw);
+    const name = cleanString(clean.name, '', 100);
+    if (!name) {
+        return { ok: false, errors: ['Power system requires a non-empty name.'] };
+    }
+    const tiers = Array.isArray(clean.tiers)
+        ? clean.tiers
+              .filter(isPlainObject)
+              .slice(0, 12)
+              .map((t, idx) => {
+                  const range =
+                      Array.isArray(t.powerRange) && t.powerRange.length >= 2
+                          ? [
+                                Math.max(0, Math.floor(clampNumber(t.powerRange[0], idx * 50, 0, 1e9))),
+                                Math.max(1, Math.floor(clampNumber(t.powerRange[1], (idx + 1) * 100, 1, 1e9))),
+                            ]
+                          : [idx * 50 + 1, (idx + 1) * 100];
+                  return {
+                      rank: Math.floor(clampNumber(t.rank, idx + 1, 1, 20)),
+                      label: cleanString(t.label, `Tier ${idx + 1}`, 60) || `Tier ${idx + 1}`,
+                      powerRange: range,
+                      description: cleanString(t.description, '', 240),
+                  };
+              })
+              .sort((a, b) => a.rank - b.rank)
+        : [];
+
+    return {
+        ok: true,
+        value: {
+            id: cleanString(clean.id, '', 80) || `ps_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+            name,
+            source: cleanString(clean.source, '', 200),
+            acquisition: cleanString(clean.acquisition, '', 200),
+            tiers,
+            drawbacks: cleanString(clean.drawbacks, '', 240),
+            legalityTags: cleanStringArray(clean.legalityTags, 16),
+        },
+    };
+}
+
+/**
  * Validates and normalizes a complete CampaignState root object (SPEC §3.1).
  * @param {unknown} raw
  * @returns {{ ok: true, value: Record<string, any> } | { ok: false, errors: string[] }}
@@ -225,17 +278,17 @@ export function validateCampaignState(raw) {
     if (!campaignId) errors.push('campaignId must be a non-empty string.');
     const title = cleanString(clean.title, '', 120);
     if (!title) errors.push('title must be a non-empty string.');
-
     if (clean.playMode !== undefined && !PLAY_MODES.has(clean.playMode)) {
         errors.push(`Unsupported playMode: ${String(clean.playMode)}`);
     }
     if (clean.progressionMode !== undefined && !PROGRESSION_MODES.has(clean.progressionMode)) {
         errors.push(`Unsupported progressionMode: ${String(clean.progressionMode)}`);
     }
-    if (errors.length > 0) {
-        return { ok: false, errors };
-    }
+    if (errors.length > 0) return { ok: false, errors };
 
+    const progressionMode = PROGRESSION_MODES.has(clean.progressionMode)
+        ? clean.progressionMode
+        : 'simple_level';
     const cal = isPlainObject(clean.calendar) ? clean.calendar : {};
     const world = isPlainObject(clean.world) ? clean.world : {};
     const seed = isPlainObject(world.seed) ? world.seed : {};
@@ -270,9 +323,35 @@ export function validateCampaignState(raw) {
           }))
         : [];
 
+    const rawProg = isPlainObject(player.progression) ? player.progression : {};
+    let progression = {};
+    if (progressionMode === 'power_scaling') {
+        progression = powerScalingStrategy.createInitialState(rawProg);
+    } else if (progressionMode === 'stat_skill') {
+        progression = statSkillStrategy.createInitialState(rawProg);
+    } else {
+        const resSimple = validateSimpleLevelState(rawProg);
+        progression = resSimple.ok ? resSimple.value : {};
+    }
+
+    const psCheck =
+        isPlainObject(world.powerSystem) && world.powerSystem.name
+            ? validatePowerSystem(world.powerSystem)
+            : null;
+    const powerSystem = psCheck?.ok ? psCheck.value : {};
+
+    /** @type {Record<string, any>} */
+    const npcs = {};
+    if (isPlainObject(clean.npcs)) {
+        for (const [key, rawNpc] of Object.entries(clean.npcs)) {
+            if (!isPlainObject(rawNpc)) continue;
+            const book = createNpcMemoryBook({ npcId: key, ...rawNpc });
+            npcs[book.npcId] = book;
+        }
+    }
+
     const maxHp = Math.floor(clampNumber(res.maxHp, 30, 1, 99999));
     const maxEnergy = Math.floor(clampNumber(res.maxEnergy, 10, 0, 99999));
-    const progResult = validateSimpleLevelState(isPlainObject(player.progression) ? player.progression : {});
     /** @type {Record<string, number>} */
     const bounties = {};
     if (isPlainObject(player.bounties)) {
@@ -290,7 +369,7 @@ export function validateCampaignState(raw) {
             campaignId,
             title,
             playMode: PLAY_MODES.has(clean.playMode) ? clean.playMode : 'ttrpg',
-            progressionMode: PROGRESSION_MODES.has(clean.progressionMode) ? clean.progressionMode : 'simple_level',
+            progressionMode,
             calendar: {
                 day: Math.floor(clampNumber(cal.day, 1, 1, 999999)),
                 hour: Math.floor(clampNumber(cal.hour, 8, 0, 23)),
@@ -303,7 +382,7 @@ export function validateCampaignState(raw) {
                     tone: cleanString(seed.tone, 'Grounded Adventure', 80),
                     summary: cleanString(seed.summary, '', 2000),
                 },
-                powerSystem: isPlainObject(world.powerSystem) ? world.powerSystem : {},
+                powerSystem,
                 polities,
                 diplomacy: isPlainObject(world.diplomacy) ? world.diplomacy : {},
                 conflicts: Array.isArray(world.conflicts) ? world.conflicts.filter(isPlainObject) : [],
@@ -318,7 +397,7 @@ export function validateCampaignState(raw) {
                 name: cleanString(player.name, 'Wanderer', 80) || 'Wanderer',
                 originPolityId: cleanString(player.originPolityId, '', 80) || null,
                 personaSummary: cleanString(player.personaSummary, '', 1500),
-                progression: progResult.ok ? progResult.value : {},
+                progression,
                 resources: {
                     hp: Math.floor(clampNumber(res.hp, maxHp, 0, maxHp)),
                     maxHp,
@@ -334,7 +413,7 @@ export function validateCampaignState(raw) {
                 },
                 bounties,
             },
-            npcs: isPlainObject(clean.npcs) ? clean.npcs : {},
+            npcs,
             memory: {
                 globalChronicle: Array.isArray(mem.globalChronicle)
                     ? mem.globalChronicle.map((e) => (typeof e === 'string' ? cleanString(e, '', 500) : e))

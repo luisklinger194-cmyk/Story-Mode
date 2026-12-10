@@ -203,7 +203,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
         `location: ${node?.name ?? 'Unknown'}${polity ? ` (${polity.name})` : ''}`,
         `calendar: Day ${cal.day}, ${String(cal.hour).padStart(2, '0')}:00 (${cal.season}, ${cal.era})`,
         `resources: HP ${res.hp}/${res.maxHp} | Energy ${res.energy}/${res.maxEnergy} | Currency ${res.currency}`,
-        `progression: ${strategy.formatTier3Summary(campaign?.player)}`,
+        `progression: ${strategy.formatTier3Summary(campaign?.player, campaign?.world?.powerSystem)}`,
         `inventory_load: ${enc.mode === 'weight' ? `${enc.usedWeight}/${enc.maxWeight} wt` : `${enc.usedSlots}/${enc.maxSlots} slots`}${enc.overencumbered ? ' [OVERENCUMBERED]' : ''}`,
         `equipped: ${equipped.length ? equipped.join(', ') : 'None'}`,
         `carried: ${carried.length ? carried.join(', ') : 'Empty'}`,

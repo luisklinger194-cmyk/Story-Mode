@@ -114,6 +114,42 @@ export function validateSidecarDelta(raw) {
                 const t = cleanString(p.removeTrait, '', 80);
                 if (t) progressionOps.removeTrait = t;
             }
+            if (typeof p.xpDelta === 'number' && Number.isFinite(p.xpDelta)) {
+                progressionOps.xpDelta = Math.floor(clampNumber(p.xpDelta, 0, 0, 10000));
+            }
+            if (typeof p.mainXpDelta === 'number' && Number.isFinite(p.mainXpDelta)) {
+                progressionOps.mainXpDelta = Math.floor(clampNumber(p.mainXpDelta, 0, 0, 10000));
+            }
+            if (Array.isArray(p.skillTicks)) {
+                progressionOps.skillTicks = p.skillTicks
+                    .filter(isPlainObject)
+                    .map((s) => ({
+                        skillId: cleanString(s.skillId, '', 60),
+                        name: cleanString(s.name, '', 60),
+                        attr: cleanString(s.attr, '', 12),
+                        ticks: Math.floor(clampNumber(s.ticks, 1, 1, 10)),
+                        xp: typeof s.xp === 'number' ? Math.floor(clampNumber(s.xp, 0, 0, 5000)) : undefined,
+                    }))
+                    .filter((s) => s.skillId);
+            }
+            if (typeof p.addPerk === 'string' && p.addPerk.trim()) {
+                progressionOps.addPerk = cleanString(p.addPerk, '', 80);
+            }
+            if (typeof p.breakthroughDelta === 'number' && Number.isFinite(p.breakthroughDelta)) {
+                progressionOps.breakthroughDelta = Math.floor(clampNumber(p.breakthroughDelta, 0, -100, 200));
+            }
+            if (typeof p.powerIndexDelta === 'number' && Number.isFinite(p.powerIndexDelta)) {
+                progressionOps.powerIndexDelta = Math.floor(clampNumber(p.powerIndexDelta, 0, -10000, 10000));
+            }
+            if (typeof p.trueTierDelta === 'number' && Number.isFinite(p.trueTierDelta)) {
+                progressionOps.trueTierDelta = Math.floor(clampNumber(p.trueTierDelta, 0, -5, 5));
+            }
+            if (typeof p.setPerceivedTier === 'number' && Number.isFinite(p.setPerceivedTier)) {
+                progressionOps.setPerceivedTier = Math.floor(clampNumber(p.setPerceivedTier, 1, 1, 20));
+            }
+            if (typeof p.addAffinity === 'string' && p.addAffinity.trim()) {
+                progressionOps.addAffinity = cleanString(p.addAffinity, '', 60);
+            }
         }
     }
 

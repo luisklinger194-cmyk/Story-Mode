@@ -26,7 +26,11 @@ import { validateCampaignState } from './validators.js';
  * @returns {Record<string, any>}
  */
 export function createDefaultCampaign(config = {}) {
-    const strategy = getProgressionStrategy('simple_level');
+    const progressionMode =
+        config.progressionMode === 'power_scaling' || config.progressionMode === 'stat_skill'
+            ? config.progressionMode
+            : 'simple_level';
+    const strategy = getProgressionStrategy(progressionMode);
     const campaignId = config.campaignId || generateCampaignId();
     const defaultNodeId = config.world?.map?.currentNodeId ?? 'node_01';
 
@@ -35,7 +39,7 @@ export function createDefaultCampaign(config = {}) {
         campaignId,
         title: config.title || 'New Adventure',
         playMode: config.playMode === 'cyoa' ? 'cyoa' : 'ttrpg',
-        progressionMode: 'simple_level',
+        progressionMode,
         calendar: { day: 1, hour: 8, season: 'Autumn', era: 'Year 1' },
         world: config.world ?? {
             seed: {
@@ -45,7 +49,7 @@ export function createDefaultCampaign(config = {}) {
                     config.worldSummary ||
                     'A fractured realm of walled cities, uncertain alliances, and ancient frontiers.',
             },
-            powerSystem: {},
+            powerSystem: config.powerSystem ?? {},
             polities: [
                 {
                     id: 'pol_01',
@@ -98,6 +102,7 @@ export function createDefaultCampaign(config = {}) {
             progression: strategy.createInitialState({
                 archetype: config.archetype || 'Scout',
                 traits: config.traits,
+                ...(config.progressionConfig ?? {}),
             }),
             resources: { hp: 30, maxHp: 30, energy: 10, maxEnergy: 10, currency: 35 },
             inventory: {

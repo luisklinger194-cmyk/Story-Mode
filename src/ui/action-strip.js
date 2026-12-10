@@ -143,12 +143,45 @@ export function createActionStripController({
         if (!collapsed && playMode === 'ttrpg' && rollerOpen) {
             const panel = document.createElement('div');
             panel.className = 'stam-roller-panel';
+            const progMode = currentCampaign.progressionMode ?? 'simple_level';
 
             const labelInput = document.createElement('input');
             labelInput.type = 'text';
             labelInput.className = 'stam-input';
             labelInput.placeholder = 'Check action (e.g., Stealth past guards)';
             labelInput.value = 'Action Check';
+            panel.append(labelInput);
+
+            /** @type {HTMLSelectElement | null} */
+            let skillSelect = null;
+            /** @type {HTMLSelectElement | null} */
+            let targetTierSelect = null;
+            let useMaskedPower = false;
+            let useCounter = false;
+
+            if (progMode === 'stat_skill') {
+                skillSelect = document.createElement('select');
+                skillSelect.className = 'stam-select';
+                for (const [id, sk] of Object.entries(currentCampaign.player?.progression?.skills ?? {})) {
+                    const opt = document.createElement('option');
+                    opt.value = id;
+                    opt.textContent = `${sk.name} (${sk.attr} · Lv.${sk.level})`;
+                    skillSelect.append(opt);
+                }
+                panel.append(skillSelect);
+            } else if (progMode === 'power_scaling') {
+                targetTierSelect = document.createElement('select');
+                targetTierSelect.className = 'stam-select';
+                const trueT = currentCampaign.player?.progression?.trueTier ?? 1;
+                for (let t = 1; t <= Math.max(6, trueT + 2); t += 1) {
+                    const opt = document.createElement('option');
+                    opt.value = String(t);
+                    opt.textContent = `Target Opposition: Tier ${t}`;
+                    opt.selected = t === trueT;
+                    targetTierSelect.append(opt);
+                }
+                panel.append(targetTierSelect);
+            }
 
             const dcRow = document.createElement('div');
             dcRow.className = 'stam-roller-row';
@@ -157,7 +190,7 @@ export function createActionStripController({
                 { label: 'Easy 10', dc: 10 },
                 { label: 'Mod 13', dc: 13 },
                 { label: 'Hard 16', dc: 16 },
-                { label: 'Narrative', dc: null },
+                ...(progMode === 'simple_level' ? [{ label: 'Narrative', dc: null }] : []),
             ];
             for (const preset of presets) {
                 const b = document.createElement('button');
@@ -174,14 +207,35 @@ export function createActionStripController({
             const modRow = document.createElement('div');
             modRow.className = 'stam-roller-row';
 
-            const traitToggle = document.createElement('button');
-            traitToggle.type = 'button';
-            traitToggle.className = `stam-btn${useTraitBonus ? ' stam-btn-active' : ''}`;
-            traitToggle.textContent = useTraitBonus ? 'Trait +2 ✓' : 'Trait +2';
-            traitToggle.addEventListener('click', () => {
-                useTraitBonus = !useTraitBonus;
-                render();
-            });
+            if (progMode === 'simple_level') {
+                const traitToggle = document.createElement('button');
+                traitToggle.type = 'button';
+                traitToggle.className = `stam-btn${useTraitBonus ? ' stam-btn-active' : ''}`;
+                traitToggle.textContent = useTraitBonus ? 'Trait +2 ✓' : 'Trait +2';
+                traitToggle.addEventListener('click', () => {
+                    useTraitBonus = !useTraitBonus;
+                    render();
+                });
+                modRow.append(traitToggle);
+            } else if (progMode === 'power_scaling') {
+                const maskBtn = document.createElement('button');
+                maskBtn.type = 'button';
+                maskBtn.className = 'stam-btn';
+                maskBtn.textContent = 'Mask Power';
+                maskBtn.addEventListener('click', () => {
+                    useMaskedPower = !useMaskedPower;
+                    maskBtn.classList.toggle('stam-btn-active', useMaskedPower);
+                });
+                const counterBtn = document.createElement('button');
+                counterBtn.type = 'button';
+                counterBtn.className = 'stam-btn';
+                counterBtn.textContent = 'Counter ✓';
+                counterBtn.addEventListener('click', () => {
+                    useCounter = !useCounter;
+                    counterBtn.classList.toggle('stam-btn-active', useCounter);
+                });
+                modRow.append(maskBtn, counterBtn);
+            }
 
             const advBtn = document.createElement('button');
             advBtn.type = 'button';
@@ -208,20 +262,28 @@ export function createActionStripController({
             rollBtn.addEventListener('click', () => {
                 if (!currentCampaign) return;
                 const strategy = getProgressionStrategy(currentCampaign.progressionMode);
-                const resolved = strategy.resolveCheck(currentCampaign.player, {
-                    label: labelInput.value.trim() || 'Action Check',
-                    dc: selectedDc,
-                    narrativeMode: selectedDc === null,
-                    traitApplied: useTraitBonus,
-                    advantage: selectedRollMode === 'advantage',
-                    disadvantage: selectedRollMode === 'disadvantage',
-                });
+                const resolved = strategy.resolveCheck(
+                    currentCampaign.player,
+                    {
+                        label: labelInput.value.trim() || 'Action Check',
+                        dc: selectedDc ?? 12,
+                        narrativeMode: progMode === 'simple_level' && selectedDc === null,
+                        traitApplied: useTraitBonus,
+                        skillId: skillSelect?.value,
+                        targetTier: targetTierSelect ? Number(targetTierSelect.value) : undefined,
+                        usePerceivedTier: useMaskedPower,
+                        counterApplied: useCounter,
+                        advantage: selectedRollMode === 'advantage',
+                        disadvantage: selectedRollMode === 'disadvantage',
+                    },
+                    { powerSystem: currentCampaign.world?.powerSystem },
+                );
                 rollerOpen = false;
                 onStageRoll(resolved);
             });
 
-            modRow.append(traitToggle, advBtn, disBtn, rollBtn);
-            panel.append(labelInput, dcRow, modRow);
+            modRow.append(advBtn, disBtn, rollBtn);
+            panel.append(dcRow, modRow);
             stripEl.append(panel);
         }
     }

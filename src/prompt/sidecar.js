@@ -233,6 +233,7 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     if (delta.progressionOps && Object.keys(delta.progressionOps).length > 0) {
         const progResult = strategy.applyDelta(next.player, delta.progressionOps, {
             day: next.calendar.day,
+            powerSystem: next.world?.powerSystem,
         });
         next.player = progResult.updatedState;
         chipParts.push(...progResult.notifications);
@@ -250,13 +251,20 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
                 existing.relationship.affinity =
                     (existing.relationship.affinity ?? 0) + (npcDelta.affinityDelta ?? 0);
                 if (npcDelta.addedFact && Array.isArray(existing.knownFacts)) {
-                    existing.knownFacts.push(npcDelta.addedFact);
+                    if (!existing.knownFacts.some((f) => f.toLowerCase() === npcDelta.addedFact.toLowerCase())) {
+                        existing.knownFacts.push(npcDelta.addedFact);
+                    }
                 }
                 if (npcDelta.newStatus) {
                     existing.status = npcDelta.newStatus;
                 }
                 const label = `${existing.name}: ${npcDelta.summary || npcDelta.addedFact || 'standing updated'}`;
-                next.memory.volatileDeltas.push({ messageIndex, kind: 'npc_delta', summary: label });
+                next.memory.volatileDeltas.push({
+                    messageIndex,
+                    kind: 'npc_delta',
+                    npcId: existing.npcId,
+                    summary: label,
+                });
                 chipParts.push(`${existing.name} Δ`);
             } else {
                 // Unexpected NPC mid-epoch -> compact 2-line stub in Tier 3 only (AGENTS.md Invariant #2)
@@ -267,6 +275,9 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
                     messageIndex,
                     kind: 'npc_stub',
                     npcId: npcDelta.npcId,
+                    name: npcDelta.name,
+                    role: npcDelta.role || 'Encountered Contact',
+                    addedFact: npcDelta.addedFact || '',
                     summary: stub,
                 });
                 chipParts.push(`Met ${npcDelta.name}`);

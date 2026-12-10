@@ -143,10 +143,16 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
         locBtn.title = `${node?.name ?? 'Unknown'} — ${law.label}`;
 
         const res = campaign?.player?.resources ?? { hp: 0, maxHp: 0, energy: 0, maxEnergy: 0 };
-        const level = campaign?.player?.progression?.level ?? 1;
+        const prog = campaign?.player?.progression ?? {};
         hpSpan.textContent = `♥${res.hp}/${res.maxHp}`;
         enSpan.textContent = `⚡${res.energy}`;
-        lvSpan.textContent = `Lv.${level}`;
+        if (campaign?.progressionMode === 'power_scaling') {
+            const t = prog.trueTier ?? 1;
+            const p = prog.perceivedTier ?? t;
+            lvSpan.textContent = p !== t ? `T${t}(T${p})` : `T${t}`;
+        } else {
+            lvSpan.textContent = `Lv.${prog.mainLevel ?? prog.level ?? 1}`;
+        }
 
         const day = campaign?.calendar?.day ?? 1;
         calSpan.textContent = `Day ${day}`;

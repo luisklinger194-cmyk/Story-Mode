@@ -20,8 +20,9 @@ const TABS = /** @type {Array<{ id: TabId, icon: string, label: string }>} */ ([
  * @param {Object} options
  * @param {HTMLElement} options.rootEl
  * @param {(tabId: TabId, contentEl: HTMLElement) => void} options.onRenderTab
+ * @param {(tabId: TabId) => void} [options.onBeforeTabSelect]
  */
-export function createBottomSheetController({ rootEl, onRenderTab }) {
+export function createBottomSheetController({ rootEl, onRenderTab, onBeforeTabSelect }) {
     /** @type {SheetStage} */
     let stage = 'closed';
     /** @type {TabId} */
@@ -47,6 +48,7 @@ export function createBottomSheetController({ rootEl, onRenderTab }) {
         labelSpan.textContent = tab.label;
         btn.append(iconSpan, labelSpan);
         btn.addEventListener('click', () => {
+            onBeforeTabSelect?.(tab.id);
             if (stage !== 'closed' && activeTab === tab.id) {
                 setStage('closed');
             } else {

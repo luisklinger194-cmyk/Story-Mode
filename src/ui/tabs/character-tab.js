@@ -1,10 +1,12 @@
 /**
  * @fileoverview Character Tab inside the 2-Stage Bottom Sheet Drawer (SPEC §5.2).
- * Phase 1 renders the Simple Level progression sheet, resource meters, traits,
- * milestones, play mode switch, and quick check launcher.
+ * Adapts to the active progressionMode (power_scaling, stat_skill, or simple_level),
+ * exposes resource adjusters, Play Mode toggle, and launches the 3-Way Persona Wizard.
  */
 
+import { getProgressionStrategy } from '../../engine/progression/index.js';
 import { computeLevelBonus, simpleLevelStrategy } from '../../engine/progression/simple-level.js';
+import { renderPowerScalingSection, renderStatSkillSection } from './character-modes.js';
 
 /**
  * Renders the Character Tab into the active drawer content element.
@@ -14,15 +16,19 @@ import { computeLevelBonus, simpleLevelStrategy } from '../../engine/progression
  * @param {ReturnType<import('../../state/store.js').createCampaignStore>} deps.store
  * @param {(opts: Record<string, any>) => void} deps.onToast
  * @param {(roll: Record<string, any>) => void} deps.onStageRoll
+ * @param {() => void} [deps.onOpenPersonaWizard]
  */
-export function renderCharacterTab(container, { campaign, store, onToast, onStageRoll }) {
+export function renderCharacterTab(
+    container,
+    { campaign, store, onToast, onStageRoll, onOpenPersonaWizard },
+) {
     container.replaceChildren();
     const player = campaign.player;
-    const prog = player.progression ?? simpleLevelStrategy.createInitialState();
+    const strategy = getProgressionStrategy(campaign.progressionMode);
+    const prog = player.progression ?? strategy.createInitialState();
     const res = player.resources;
-    const levelBonus = computeLevelBonus(prog.level);
 
-    // 1. Identity & Mode Card
+    // 1. Identity, Mode & Persona Wizard Card
     const idCard = document.createElement('section');
     idCard.className = 'stam-card';
 
@@ -34,45 +40,55 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
     nameEl.textContent = `${player.name} — ${prog.archetype || 'Wanderer'}`;
     const subEl = document.createElement('div');
     subEl.className = 'stam-muted';
-    subEl.textContent = `Simple Level · Base Bonus +${levelBonus}`;
+    subEl.textContent =
+        campaign.progressionMode === 'simple_level'
+            ? `Simple Level · Base Bonus +${computeLevelBonus(prog.level)}`
+            : strategy.label;
     titleWrap.append(nameEl, subEl);
 
     const lvBadge = document.createElement('span');
     lvBadge.className = 'stam-badge stam-badge-ok';
-    lvBadge.textContent = `Level ${prog.level}`;
+    lvBadge.textContent =
+        campaign.progressionMode === 'power_scaling'
+            ? `Tier ${prog.trueTier ?? 1}`
+            : `Level ${prog.mainLevel ?? prog.level ?? 1}`;
     idHeader.append(titleWrap, lvBadge);
+    idCard.append(idHeader);
 
     if (player.personaSummary) {
         const bio = document.createElement('p');
         bio.className = 'stam-muted';
         bio.style.margin = '0';
         bio.textContent = player.personaSummary;
-        idCard.append(idHeader, bio);
-    } else {
-        idCard.append(idHeader);
+        idCard.append(bio);
     }
 
     const modeRow = document.createElement('div');
     modeRow.className = 'stam-row';
-    const modeLabel = document.createElement('span');
-    modeLabel.className = 'stam-muted';
-    modeLabel.textContent = 'Play Mode';
     const modeBtns = document.createElement('div');
     modeBtns.className = 'stam-row';
-
     for (const mode of /** @type {const} */ (['ttrpg', 'cyoa'])) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `stam-btn${campaign.playMode === mode ? ' stam-btn-active' : ''}`;
         btn.textContent = mode === 'ttrpg' ? 'TTRPG' : 'CYOA';
         btn.addEventListener('click', () => {
-            store.updateCampaign(campaign.campaignId, (draft) => {
-                draft.playMode = mode;
+            store.updateCampaign(campaign.campaignId, (d) => {
+                d.playMode = mode;
             });
         });
         modeBtns.append(btn);
     }
-    modeRow.append(modeLabel, modeBtns);
+    modeRow.append(modeBtns);
+
+    if (typeof onOpenPersonaWizard === 'function') {
+        const personaBtn = document.createElement('button');
+        personaBtn.type = 'button';
+        personaBtn.className = 'stam-btn';
+        personaBtn.textContent = '✨ Persona';
+        personaBtn.addEventListener('click', onOpenPersonaWizard);
+        modeRow.append(personaBtn);
+    }
     idCard.append(modeRow);
     container.append(idCard);
 
@@ -84,23 +100,12 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
     resTitle.textContent = 'Resources';
     resCard.append(resTitle);
 
-    /**
-     * Helper to build an adjustable meter row.
-     * @param {string} label
-     * @param {number} val
-     * @param {number | null} max
-     * @param {number} step
-     * @param {string} fillClass
-     * @param {(delta: number) => void} onAdjust
-     */
     function addResourceRow(label, val, max, step, fillClass, onAdjust) {
         const wrap = document.createElement('div');
         const top = document.createElement('div');
         top.className = 'stam-row';
-
         const lbl = document.createElement('span');
         lbl.textContent = max !== null ? `${label}: ${val} / ${max}` : `${label}: ${val}g`;
-
         const ctrls = document.createElement('div');
         ctrls.className = 'stam-row';
         const minusBtn = document.createElement('button');
@@ -109,18 +114,15 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
         minusBtn.textContent = `-${step}`;
         minusBtn.setAttribute('aria-label', `Decrease ${label} by ${step}`);
         minusBtn.addEventListener('click', () => onAdjust(-step));
-
         const plusBtn = document.createElement('button');
         plusBtn.type = 'button';
         plusBtn.className = 'stam-icon-btn';
         plusBtn.textContent = `+${step}`;
         plusBtn.setAttribute('aria-label', `Increase ${label} by ${step}`);
         plusBtn.addEventListener('click', () => onAdjust(step));
-
         ctrls.append(minusBtn, plusBtn);
         top.append(lbl, ctrls);
         wrap.append(top);
-
         if (max !== null && max > 0) {
             const meter = document.createElement('div');
             meter.className = 'stam-meter';
@@ -153,7 +155,17 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
     });
     container.append(resCard);
 
-    // 3. Milestones Card
+    // 3. Mode-Specific Progression Sheet
+    if (campaign.progressionMode === 'power_scaling') {
+        renderPowerScalingSection(container, { campaign, store, onToast, onStageRoll });
+        return;
+    }
+    if (campaign.progressionMode === 'stat_skill') {
+        renderStatSkillSection(container, { campaign, store, onToast, onStageRoll });
+        return;
+    }
+
+    // Simple Level: Milestones + Narrative Traits
     const msCard = document.createElement('section');
     msCard.className = 'stam-card';
     const msCur = prog.milestones?.current ?? 0;
@@ -163,7 +175,6 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
     const msTitle = document.createElement('h3');
     msTitle.className = 'stam-card-title';
     msTitle.textContent = `Milestones (${msCur}/${msReq})`;
-
     const msBtn = document.createElement('button');
     msBtn.type = 'button';
     msBtn.className = 'stam-btn stam-btn-primary';
@@ -180,12 +191,9 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
             d.player = resDelta.updatedState;
             notes = resDelta.notifications;
         });
-        if (notes.length > 0) {
-            onToast({ message: notes.join(' · '), tone: 'ok' });
-        }
+        if (notes.length) onToast({ message: notes.join(' · '), tone: 'ok' });
     });
     msHeader.append(msTitle, msBtn);
-
     const msMeter = document.createElement('div');
     msMeter.className = 'stam-meter';
     const msFill = document.createElement('div');
@@ -195,14 +203,12 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
     msCard.append(msHeader, msMeter);
     container.append(msCard);
 
-    // 4. Narrative Traits Card + Quick Trait Roll
     const traitsCard = document.createElement('section');
     traitsCard.className = 'stam-card';
     const traitsTitle = document.createElement('h3');
     traitsTitle.className = 'stam-card-title';
     traitsTitle.textContent = 'Narrative Traits (+2 Check Bonus)';
     traitsCard.append(traitsTitle);
-
     const traitList = document.createElement('div');
     traitList.className = 'stam-roller-row';
     for (const trait of prog.traits ?? []) {
@@ -210,7 +216,6 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
         traitBtn.type = 'button';
         traitBtn.className = 'stam-btn';
         traitBtn.textContent = `🎲 ${trait}`;
-        traitBtn.title = `Roll check using ${trait} (+2)`;
         traitBtn.addEventListener('click', () => {
             const check = simpleLevelStrategy.resolveCheck(player, {
                 label: `${trait} Check`,
@@ -221,12 +226,6 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
             onToast({ message: check.mechanicalSummary, tone: 'info' });
         });
         traitList.append(traitBtn);
-    }
-    if ((prog.traits ?? []).length === 0) {
-        const empty = document.createElement('span');
-        empty.className = 'stam-muted';
-        empty.textContent = 'No traits yet. Add a narrative feat below.';
-        traitList.append(empty);
     }
     traitsCard.append(traitList);
 
@@ -247,8 +246,7 @@ export function renderCharacterTab(container, { campaign, store, onToast, onStag
         const val = traitInput.value.trim();
         if (!val) return;
         store.updateCampaign(campaign.campaignId, (d) => {
-            const resDelta = simpleLevelStrategy.applyDelta(d.player, { addTrait: val });
-            d.player = resDelta.updatedState;
+            d.player = simpleLevelStrategy.applyDelta(d.player, { addTrait: val }).updatedState;
         });
     });
     traitsCard.append(addRow);
