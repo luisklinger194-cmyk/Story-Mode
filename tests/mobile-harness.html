@@ -1,0 +1,435 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <link rel="icon" href="data:," />
+    <title>st-adventure-mode — Mobile Harness (390x844)</title>
+    <link rel="stylesheet" href="../style.css" />
+    <style>
+        /* Simulated SillyTavern theme custom properties & chat shell */
+        :root {
+            --SmartThemeBodyColor: #e8ecf4;
+            --SmartThemeBlurTintColor: rgba(17, 20, 29, 0.94);
+            --SmartThemeChatTintColor: rgba(24, 28, 40, 0.96);
+            --SmartThemeBorderColor: rgba(255, 255, 255, 0.14);
+            --SmartThemeQuoteColor: #e0a458;
+            --SmartThemeEmColor: #9aa5bc;
+            --SmartThemeShadowColor: rgba(0, 0, 0, 0.5);
+        }
+
+        html,
+        body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            max-width: 100vw;
+            height: 100dvh;
+            overflow-x: hidden;
+            background: #10131c;
+            color: var(--SmartThemeBodyColor);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        .harness-shell {
+            display: flex;
+            flex-direction: column;
+            height: 100dvh;
+            width: 100%;
+            max-width: 100vw;
+            overflow: hidden;
+        }
+
+        #chat {
+            flex: 1 1 auto;
+            overflow-y: auto;
+            overflow-x: hidden;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .harness-dev-bar {
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px dashed rgba(255, 255, 255, 0.16);
+            border-radius: 10px;
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .harness-dev-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+
+        .mes {
+            background: rgba(255, 255, 255, 0.05);
+            border: 1px solid var(--SmartThemeBorderColor);
+            border-radius: 12px;
+            padding: 10px 12px;
+            max-width: 100%;
+            overflow-wrap: anywhere;
+        }
+
+        .mes[is_user="true"] {
+            background: rgba(110, 168, 254, 0.12);
+            border-color: rgba(110, 168, 254, 0.28);
+        }
+
+        .mes-author {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--SmartThemeQuoteColor);
+            margin-bottom: 4px;
+        }
+
+        #send_form {
+            box-sizing: border-box;
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 9150;
+            height: 56px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 8px;
+            background: #171b27;
+            border-top: 1px solid var(--SmartThemeBorderColor);
+        }
+
+        #send_textarea {
+            box-sizing: border-box;
+            flex: 1 1 auto;
+            height: 44px;
+            min-height: 44px;
+            resize: none;
+            border-radius: 10px;
+            border: 1px solid var(--SmartThemeBorderColor);
+            background: rgba(0, 0, 0, 0.35);
+            color: var(--SmartThemeBodyColor);
+            padding: 10px;
+            font: inherit;
+        }
+
+        #send_but {
+            min-width: 60px;
+            min-height: 44px;
+            border-radius: 10px;
+            border: none;
+            background: var(--SmartThemeQuoteColor);
+            color: #14171f;
+            font-weight: 700;
+            cursor: pointer;
+        }
+
+        #extensions_settings2 {
+            margin-top: 4px;
+        }
+    </style>
+</head>
+<body>
+    <main class="harness-shell">
+        <section id="chat" aria-label="Simulated SillyTavern Chat">
+            <div class="harness-dev-bar" aria-label="Harness Simulation Controls">
+                <div style="font-size:12px;font-weight:700;color:var(--SmartThemeEmColor);">
+                    Mobile Harness Controls (390×844)
+                </div>
+                <div class="harness-dev-row">
+                    <button id="btn-chat-a" type="button" class="stam-btn stam-btn-active">Chat A (TTRPG)</button>
+                    <button id="btn-chat-b" type="button" class="stam-btn">Chat B (CYOA)</button>
+                    <button id="btn-chat-c" type="button" class="stam-btn">Chat C (Unbound)</button>
+                </div>
+                <div class="harness-dev-row">
+                    <button id="btn-sim-turn" type="button" class="stam-btn stam-btn-primary">Sim GM Turn</button>
+                    <button id="btn-sim-fail" type="button" class="stam-btn stam-btn-danger">Sim Sidecar Fail</button>
+                </div>
+                <div id="extensions_settings2"></div>
+            </div>
+            <div id="harness-messages"></div>
+        </section>
+
+        <form id="send_form">
+            <textarea id="send_textarea" placeholder="Type an action or tap a choice chip..."></textarea>
+            <button id="send_but" type="submit">Send</button>
+        </form>
+    </main>
+
+    <script type="module">
+        import { initAdventureMode } from '../index.js';
+        import { createMockSTAdapter, ST_EVENTS } from '../src/st-bridge.js';
+
+        let shouldFailNextSidecar = false;
+
+        const mockBridge = createMockSTAdapter({
+            initialChatId: 'chat_a',
+            chats: {
+                chat_a: {
+                    metadata: {},
+                    messages: [
+                        {
+                            is_user: false,
+                            role: 'assistant',
+                            name: 'Game Master',
+                            mes: 'Rain slicks the cobbles of Oakhaven Market Gate. Iron Crown wardens inspect packs under sputtering oil lamps, eyeing travelers for concealed blades.',
+                        },
+                    ],
+                },
+                chat_b: {
+                    metadata: {},
+                    messages: [
+                        {
+                            is_user: false,
+                            role: 'assistant',
+                            name: 'Storyteller',
+                            mes: 'The lantern-lit canal forks beneath the Glass Spire.\n<choices>\n- Bribe the ferryman\n- Slip along the aqueduct ledge\n- Ask the archivist for passage\n</choices>',
+                        },
+                    ],
+                },
+                chat_c: {
+                    metadata: {},
+                    messages: [
+                        {
+                            is_user: false,
+                            role: 'assistant',
+                            name: 'Regular Chat',
+                            mes: 'This chat has no Adventure Mode campaign bound. Zero HUD chrome should be mounted.',
+                        },
+                    ],
+                },
+            },
+            generateRaw: async () => {
+                if (shouldFailNextSidecar) {
+                    shouldFailNextSidecar = false;
+                    throw new Error('Simulated sidecar timeout');
+                }
+                return JSON.stringify({
+                    resourceDeltas: { hp: -4, currency: -10 },
+                    inventoryOps: [
+                        {
+                            op: 'add',
+                            item: {
+                                name: 'Forged Transit Seal',
+                                category: 'key',
+                                quantity: 1,
+                                slots: 1,
+                                weight: 0.1,
+                                rarity: 'uncommon',
+                                legalityTags: ['forged_papers'],
+                            },
+                        },
+                    ],
+                    timeElapsedHours: 2,
+                    summary: 'Paid 10g bribe, grazed by warden (-4 HP), gained Forged Transit Seal.',
+                });
+            },
+        });
+
+        const app = initAdventureMode({ bridge: mockBridge });
+
+        // Seed Campaign A (TTRPG with contraband item + urgent conflict clock)
+        await app.store.createCampaign(
+            {
+                campaignId: 'camp_iron_crown',
+                title: 'Ashes of the Iron Crown',
+                playMode: 'ttrpg',
+                playerName: 'Kael',
+                archetype: 'Border Scout',
+                traits: ['Shadow-Footed', 'Silver-Tongued', 'Keen Eye'],
+                startingItems: [
+                    {
+                        id: 'item_dagger',
+                        name: 'Ashen Sigil Dagger',
+                        category: 'weapon',
+                        equippedSlot: 'main_hand',
+                        quantity: 1,
+                        slots: 1,
+                        weight: 0.6,
+                        rarity: 'rare',
+                        mechanics: '+2 Stealth & Combat Checks',
+                        legalityTags: ['concealed_weapon'],
+                    },
+                    {
+                        id: 'item_tonic',
+                        name: 'Alchemist Tonic',
+                        category: 'consumable',
+                        equippedSlot: null,
+                        quantity: 2,
+                        slots: 1,
+                        weight: 0.4,
+                        rarity: 'common',
+                        mechanics: 'Restores 8 HP',
+                        legalityTags: [],
+                    },
+                ],
+                world: {
+                    seed: {
+                        genre: 'Dark Fantasy',
+                        tone: 'Gritty Political',
+                        summary: 'Rival merchant councils and the Iron Crown vie for border fortresses.',
+                    },
+                    powerSystem: {},
+                    polities: [
+                        {
+                            id: 'pol_01',
+                            name: 'Iron Crown',
+                            type: 'empire',
+                            politicalSystem: 'Martial Regency',
+                            stability: 64,
+                            resources: 78,
+                            capitalNodeId: 'node_01',
+                            laws: [
+                                {
+                                    id: 'law_01',
+                                    category: 'contraband',
+                                    tag: 'concealed_weapon',
+                                    title: 'Gate Weapons Ban',
+                                    severity: 'confiscation',
+                                    summary: 'Concealed blades inside the inner ward are seized.',
+                                },
+                            ],
+                        },
+                    ],
+                    diplomacy: {},
+                    conflicts: [
+                        {
+                            id: 'conf_01',
+                            title: 'Siege of Oakhaven',
+                            type: 'border_war',
+                            segments: 6,
+                            filled: 5,
+                        },
+                    ],
+                    map: {
+                        nodes: [
+                            {
+                                id: 'node_01',
+                                name: 'Oakhaven Gate',
+                                region: 'Northmarch',
+                                ownerPolityId: 'pol_01',
+                                status: 'besieged',
+                            },
+                        ],
+                        edges: [],
+                        currentNodeId: 'node_01',
+                        backdropUrl: null,
+                    },
+                },
+            },
+            { bindToCurrentChat: true },
+        );
+
+        // Seed Campaign B (CYOA) bound to chat_b
+        await mockBridge.switchChat('chat_b');
+        await app.store.createCampaign(
+            {
+                campaignId: 'camp_glass_spire',
+                title: 'Canals of the Glass Spire',
+                playMode: 'cyoa',
+                playerName: 'Lyra',
+                archetype: 'Archivist',
+                traits: ['Quick Wit', 'Cipher Reader'],
+            },
+            { bindToCurrentChat: true },
+        );
+
+        // Return to chat_a initially
+        await mockBridge.switchChat('chat_a');
+
+        const messagesHost = document.getElementById('harness-messages');
+
+        function renderChatDom() {
+            messagesHost.replaceChildren();
+            const msgs = mockBridge.getChatMessages();
+            msgs.forEach((m, idx) => {
+                const el = document.createElement('article');
+                el.className = 'mes';
+                el.setAttribute('mesid', String(idx));
+                el.setAttribute('is_user', String(Boolean(m.is_user)));
+                const author = document.createElement('div');
+                author.className = 'mes-author';
+                author.textContent = m.name || (m.is_user ? 'Player' : 'GM');
+                const body = document.createElement('div');
+                body.textContent = m.mes;
+                el.append(author, body);
+                messagesHost.append(el);
+            });
+            app.syncUi();
+        }
+
+        async function simulateTurn(userActionText) {
+            const msgs = mockBridge.getChatMessages();
+            if (userActionText) {
+                msgs.push({ is_user: true, role: 'user', name: 'Player', mes: userActionText });
+            }
+            const promptPayload = {
+                dryRun: false,
+                chat: msgs.map((m) => ({ role: m.is_user ? 'user' : 'assistant', content: m.mes })),
+            };
+            await mockBridge.emit(ST_EVENTS.CHAT_COMPLETION_PROMPT_READY, promptPayload);
+
+            const bound = app.store.getBoundCampaign();
+            const replyText =
+                bound?.playMode === 'cyoa'
+                    ? 'The ferryman pockets your coin and poles silently toward the shadowed lock.\n<choices>\n- Inspect the locked grate\n- Question the ferryman\n- Leap onto the dock\n</choices>'
+                    : 'You slip past the checkpoint lantern, trading 10 gold for a stamped transit seal as a guard grazes your shoulder with a halberd shaft.';
+
+            msgs.push({ is_user: false, role: 'assistant', name: 'Game Master', mes: replyText });
+            renderChatDom();
+            await mockBridge.emit(ST_EVENTS.MESSAGE_RECEIVED, msgs.length - 1);
+            const chatEl = document.getElementById('chat');
+            if (chatEl) chatEl.scrollTop = chatEl.scrollHeight;
+        }
+
+        function setActiveChatBtn(activeId) {
+            for (const id of ['btn-chat-a', 'btn-chat-b', 'btn-chat-c']) {
+                document.getElementById(id)?.classList.toggle('stam-btn-active', id === activeId);
+            }
+        }
+
+        document.getElementById('btn-chat-a')?.addEventListener('click', async () => {
+            await mockBridge.switchChat('chat_a');
+            setActiveChatBtn('btn-chat-a');
+            renderChatDom();
+        });
+        document.getElementById('btn-chat-b')?.addEventListener('click', async () => {
+            await mockBridge.switchChat('chat_b');
+            setActiveChatBtn('btn-chat-b');
+            renderChatDom();
+            await mockBridge.emit(ST_EVENTS.MESSAGE_RECEIVED, 0);
+        });
+        document.getElementById('btn-chat-c')?.addEventListener('click', async () => {
+            await mockBridge.switchChat('chat_c');
+            setActiveChatBtn('btn-chat-c');
+            renderChatDom();
+        });
+        document.getElementById('btn-sim-turn')?.addEventListener('click', () => {
+            void simulateTurn('I negotiate passage with the gate warden.');
+        });
+        document.getElementById('btn-sim-fail')?.addEventListener('click', () => {
+            shouldFailNextSidecar = true;
+            void simulateTurn('I attempt to pick the side gate lock.');
+        });
+
+        document.getElementById('send_form')?.addEventListener('submit', (e) => {
+            e.preventDefault();
+            const ta = document.getElementById('send_textarea');
+            const text = ta.value.trim();
+            if (!text) return;
+            ta.value = '';
+            void simulateTurn(text);
+        });
+
+        // Expose handle for automated viewport inspection
+        window.__STAM_HARNESS__ = { app, mockBridge, simulateTurn, renderChatDom };
+        renderChatDom();
+    </script>
+</body>
+</html>

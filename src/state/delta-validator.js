@@ -1,0 +1,226 @@
+/**
+ * @fileoverview Strict schema validation for untrusted LLM Sidecar Delta Patches (SPEC §4.2).
+ * Separated from campaign validators to keep each module cohesive and under 350 lines.
+ */
+
+import {
+    clampNumber,
+    cleanString,
+    isPlainObject,
+    sanitizeJsonValue,
+    validateInventoryItem,
+} from './validators.js';
+
+const INVENTORY_OPS = new Set(['add', 'remove', 'consume', 'equip', 'unequip']);
+
+/**
+ * Validates an untrusted LLM Sidecar Delta Patch strictly (SPEC §4.2).
+ * Rejects malformed root or mistyped fields instead of guessing blindly.
+ * @param {unknown} raw
+ * @returns {{ ok: true, value: Record<string, any> } | { ok: false, errors: string[] }}
+ */
+export function validateSidecarDelta(raw) {
+    if (!isPlainObject(raw)) {
+        return { ok: false, errors: ['Sidecar delta payload must be a JSON object.'] };
+    }
+    const clean = sanitizeJsonValue(raw);
+    /** @type {string[]} */
+    const errors = [];
+
+    /** @type {Record<string, number>} */
+    const resourceDeltas = {};
+    if (clean.resourceDeltas !== undefined) {
+        if (!isPlainObject(clean.resourceDeltas)) {
+            errors.push('resourceDeltas must be an object.');
+        } else {
+            for (const field of ['hp', 'maxHp', 'energy', 'maxEnergy', 'currency']) {
+                if (clean.resourceDeltas[field] !== undefined) {
+                    const v = clean.resourceDeltas[field];
+                    if (typeof v !== 'number' || !Number.isFinite(v)) {
+                        errors.push(`resourceDeltas.${field} must be a finite number.`);
+                    } else {
+                        resourceDeltas[field] = clampNumber(v, 0, -10000, 10000);
+                    }
+                }
+            }
+        }
+    }
+
+    /** @type {Array<Record<string, any>>} */
+    const inventoryOps = [];
+    if (clean.inventoryOps !== undefined) {
+        if (!Array.isArray(clean.inventoryOps)) {
+            errors.push('inventoryOps must be an array.');
+        } else {
+            for (const opEntry of clean.inventoryOps) {
+                if (!isPlainObject(opEntry) || !INVENTORY_OPS.has(opEntry.op)) {
+                    errors.push('Invalid inventoryOps entry or unsupported op.');
+                    continue;
+                }
+                if (opEntry.op === 'add') {
+                    const itemResult = validateInventoryItem(opEntry.item ?? opEntry);
+                    if (!itemResult.ok) errors.push(...itemResult.errors);
+                    else inventoryOps.push({ op: 'add', item: itemResult.value });
+                } else {
+                    const itemId = cleanString(opEntry.itemId ?? opEntry.id, '', 80);
+                    const name = cleanString(opEntry.name, '', 120);
+                    if (!itemId && !name) {
+                        errors.push(`inventoryOps.${opEntry.op} requires itemId or name.`);
+                    } else {
+                        inventoryOps.push({
+                            op: opEntry.op,
+                            itemId: itemId || null,
+                            name: name || null,
+                            quantity: Math.floor(clampNumber(opEntry.quantity, 1, 1, 999)),
+                            slot: cleanString(opEntry.slot, '', 40) || null,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /** @type {Record<string, any>} */
+    const progressionOps = {};
+    if (clean.progressionOps !== undefined) {
+        if (!isPlainObject(clean.progressionOps)) {
+            errors.push('progressionOps must be an object.');
+        } else {
+            const p = clean.progressionOps;
+            if (p.milestone !== undefined) {
+                if (typeof p.milestone !== 'boolean') errors.push('progressionOps.milestone must be boolean.');
+                else progressionOps.milestone = p.milestone;
+            }
+            if (p.milestoneDelta !== undefined) {
+                if (typeof p.milestoneDelta !== 'number' || !Number.isFinite(p.milestoneDelta)) {
+                    errors.push('progressionOps.milestoneDelta must be a finite number.');
+                } else {
+                    progressionOps.milestoneDelta = Math.floor(clampNumber(p.milestoneDelta, 0, 0, 10));
+                }
+            }
+            if (p.levelDelta !== undefined) {
+                if (typeof p.levelDelta !== 'number' || !Number.isFinite(p.levelDelta)) {
+                    errors.push('progressionOps.levelDelta must be a finite number.');
+                } else {
+                    progressionOps.levelDelta = Math.floor(clampNumber(p.levelDelta, 0, -5, 5));
+                }
+            }
+            if (p.reason !== undefined) progressionOps.reason = cleanString(p.reason, '', 160);
+            if (p.addTrait !== undefined) {
+                const t = cleanString(p.addTrait, '', 80);
+                if (t) progressionOps.addTrait = t;
+            }
+            if (p.removeTrait !== undefined) {
+                const t = cleanString(p.removeTrait, '', 80);
+                if (t) progressionOps.removeTrait = t;
+            }
+        }
+    }
+
+    /** @type {Array<Record<string, any>>} */
+    const npcDeltas = [];
+    if (clean.npcDeltas !== undefined) {
+        if (!Array.isArray(clean.npcDeltas)) {
+            errors.push('npcDeltas must be an array.');
+        } else {
+            for (const entry of clean.npcDeltas) {
+                if (!isPlainObject(entry)) {
+                    errors.push('npcDeltas entry must be an object.');
+                    continue;
+                }
+                const npcId = cleanString(entry.npcId, '', 80);
+                const name = cleanString(entry.name, '', 80);
+                if (!npcId && !name) {
+                    errors.push('npcDeltas entry requires npcId or name.');
+                    continue;
+                }
+                npcDeltas.push({
+                    npcId:
+                        npcId ||
+                        `npc_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`,
+                    name: name || npcId,
+                    role: cleanString(entry.role, '', 80),
+                    trustDelta: clampNumber(entry.trustDelta, 0, -50, 50),
+                    fearDelta: clampNumber(entry.fearDelta, 0, -50, 50),
+                    affinityDelta: clampNumber(entry.affinityDelta, 0, -50, 50),
+                    addedFact: cleanString(entry.addedFact, '', 240),
+                    newStatus: cleanString(entry.newStatus, '', 40),
+                    summary: cleanString(entry.summary, '', 200),
+                });
+            }
+        }
+    }
+
+    /** @type {{ bountyDeltas: Record<string, number>, clockTicks: Array<{ conflictId: string, delta: number, reason: string }> }} */
+    const lawAndConflictOps = { bountyDeltas: {}, clockTicks: [] };
+    if (clean.lawAndConflictOps !== undefined) {
+        if (!isPlainObject(clean.lawAndConflictOps)) {
+            errors.push('lawAndConflictOps must be an object.');
+        } else {
+            const lc = clean.lawAndConflictOps;
+            if (lc.bountyDeltas !== undefined) {
+                if (!isPlainObject(lc.bountyDeltas)) {
+                    errors.push('lawAndConflictOps.bountyDeltas must be an object.');
+                } else {
+                    for (const [polId, delta] of Object.entries(lc.bountyDeltas)) {
+                        if (typeof delta === 'number' && Number.isFinite(delta)) {
+                            lawAndConflictOps.bountyDeltas[cleanString(polId, '', 80)] = clampNumber(
+                                delta,
+                                0,
+                                -10000,
+                                10000,
+                            );
+                        } else {
+                            errors.push(`Invalid bountyDelta for ${polId}.`);
+                        }
+                    }
+                }
+            }
+            if (lc.clockTicks !== undefined) {
+                if (!Array.isArray(lc.clockTicks)) {
+                    errors.push('lawAndConflictOps.clockTicks must be an array.');
+                } else {
+                    for (const tick of lc.clockTicks) {
+                        if (!isPlainObject(tick) || !cleanString(tick.conflictId, '', 80)) {
+                            errors.push('Invalid clockTicks entry.');
+                            continue;
+                        }
+                        lawAndConflictOps.clockTicks.push({
+                            conflictId: cleanString(tick.conflictId, '', 80),
+                            delta: Math.floor(clampNumber(tick.delta, 1, -6, 6)),
+                            reason: cleanString(tick.reason, '', 160),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let timeElapsedHours = 0;
+    if (clean.timeElapsedHours !== undefined) {
+        if (
+            typeof clean.timeElapsedHours !== 'number' ||
+            !Number.isFinite(clean.timeElapsedHours) ||
+            clean.timeElapsedHours < 0
+        ) {
+            errors.push('timeElapsedHours must be a non-negative finite number.');
+        } else {
+            timeElapsedHours = clampNumber(clean.timeElapsedHours, 0, 0, 720);
+        }
+    }
+
+    if (errors.length > 0) return { ok: false, errors };
+
+    return {
+        ok: true,
+        value: {
+            resourceDeltas,
+            inventoryOps,
+            progressionOps,
+            npcDeltas,
+            lawAndConflictOps,
+            timeElapsedHours,
+            summary: cleanString(clean.summary, '', 240),
+        },
+    };
+}

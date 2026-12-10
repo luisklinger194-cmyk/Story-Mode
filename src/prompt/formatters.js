@@ -1,0 +1,89 @@
+/**
+ * @fileoverview Deterministic serialization, FNV-1a fingerprinting, jurisdiction lookup,
+ * and CYOA `<choices>` parsing utilities shared by the prompt pipeline and UI.
+ */
+
+/**
+ * Recursively produces a new value whose plain objects have sorted keys.
+ * @param {unknown} value
+ * @returns {any}
+ */
+function sortKeysDeep(value) {
+    if (Array.isArray(value)) {
+        return value.map((entry) => sortKeysDeep(entry));
+    }
+    if (value !== null && typeof value === 'object') {
+        /** @type {Record<string, any>} */
+        const sorted = {};
+        for (const key of Object.keys(value).sort()) {
+            const v = /** @type {Record<string, any>} */ (value)[key];
+            if (v !== undefined) sorted[key] = sortKeysDeep(v);
+        }
+        return sorted;
+    }
+    return value;
+}
+
+/**
+ * Deterministically serializes JSON-compatible values with lexicographically sorted keys.
+ * Prevents key-insertion-order drift from ever invalidating prompt caches.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function canonicalSerialize(value) {
+    return JSON.stringify(sortKeysDeep(value));
+}
+
+/**
+ * Fast deterministic 32-bit FNV-1a hex fingerprint for cache prefix verification.
+ * @param {string} text
+ * @returns {string}
+ */
+export function fingerprintText(text) {
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < text.length; i += 1) {
+        hash ^= text.charCodeAt(i);
+        hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+/**
+ * Resolves the current map node, owning polity, and active jurisdiction laws.
+ * @param {Record<string, any>} campaign
+ * @returns {{ node: Record<string, any> | null, polity: Record<string, any> | null, activeLaws: Array<Record<string, any>> }}
+ */
+export function getActiveJurisdiction(campaign) {
+    const nodes = Array.isArray(campaign?.world?.map?.nodes) ? campaign.world.map.nodes : [];
+    const currentNodeId = campaign?.world?.map?.currentNodeId ?? '';
+    const node = nodes.find((n) => n.id === currentNodeId) ?? null;
+    const polities = Array.isArray(campaign?.world?.polities) ? campaign.world.polities : [];
+    const ownerId = node?.ownerPolityId ?? campaign?.player?.originPolityId ?? null;
+    const polity = ownerId ? (polities.find((p) => p.id === ownerId) ?? null) : null;
+    const activeLaws = Array.isArray(polity?.laws) ? polity.laws : [];
+    return { node, polity, activeLaws };
+}
+
+/**
+ * Extracts CYOA `<choices>...</choices>` items from GM output and returns cleaned prose.
+ * @param {string} messageText
+ * @returns {{ choices: string[], cleanedText: string, hasChoices: boolean }}
+ */
+export function parseCyoaChoices(messageText) {
+    if (typeof messageText !== 'string' || !messageText) {
+        return { choices: [], cleanedText: '', hasChoices: false };
+    }
+    const match = /<choices>([\s\S]*?)<\/choices>/i.exec(messageText);
+    if (!match) {
+        return { choices: [], cleanedText: messageText, hasChoices: false };
+    }
+    const rawBlock = match[1] ?? '';
+    const choices = rawBlock
+        .split(/\r?\n/)
+        .map((line) => line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '').trim())
+        .filter((line) => line.length > 0 && line.length <= 160)
+        .slice(0, 6);
+
+    const cleanedText = messageText.replace(match[0], '').trim();
+    return { choices, cleanedText, hasChoices: choices.length > 0 };
+}

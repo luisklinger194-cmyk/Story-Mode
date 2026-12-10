@@ -1,0 +1,728 @@
+/* ==========================================================================
+   st-adventure-mode — Mobile-First Scoped Styles (.stam-*)
+   Inherits SillyTavern CSS custom properties with safe dark-theme fallbacks.
+   Targets portrait viewports (360px-430px; verified at 390x844).
+   ========================================================================== */
+
+:root {
+    --stam-bg: var(--SmartThemeBlurTintColor, rgba(19, 22, 31, 0.96));
+    --stam-surface: var(--SmartThemeChatTintColor, #1c202c);
+    --stam-surface-solid: #1a1e2a;
+    --stam-surface-elevated: #262c3c;
+    --stam-fg: var(--SmartThemeBodyColor, #e8ecf4);
+    --stam-muted: var(--SmartThemeEmColor, #9aa5bc);
+    --stam-accent: var(--SmartThemeQuoteColor, #e0a458);
+    --stam-border: var(--SmartThemeBorderColor, rgba(255, 255, 255, 0.14));
+    --stam-shadow: var(--SmartThemeShadowColor, rgba(0, 0, 0, 0.45));
+    --stam-ok: #4ec98b;
+    --stam-warn: #f0ad4e;
+    --stam-danger: #e86262;
+    --stam-info: #6ea8fe;
+    --stam-radius: 12px;
+    --stam-hud-height: 44px;
+    --stam-nav-height: 52px;
+    --stam-send-bar-height: 56px;
+    --stam-z-hud: 9200;
+    --stam-z-strip: 9210;
+    --stam-z-backdrop: 9300;
+    --stam-z-sheet: 9310;
+    --stam-z-nav: 9320;
+    --stam-z-toast: 9400;
+}
+
+.stam-root,
+.stam-root *,
+.stam-event-chip,
+.stam-event-chip *,
+.stam-settings-launcher,
+.stam-settings-launcher * {
+    box-sizing: border-box;
+}
+
+/* Minimum 44x44px touch targets for ALL interactive controls (AGENTS.md #4) */
+.stam-btn,
+.stam-icon-btn,
+.stam-nav-btn,
+.stam-chip-btn,
+.stam-pill-btn,
+.stam-filter-btn,
+.stam-undo-btn,
+.stam-toast-action,
+.stam-sheet-handle {
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font: inherit;
+    color: var(--stam-fg);
+    background: var(--stam-surface-elevated);
+    border: 1px solid var(--stam-border);
+    border-radius: 10px;
+    padding: 0 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.stam-btn:active,
+.stam-icon-btn:active,
+.stam-nav-btn:active,
+.stam-chip-btn:active,
+.stam-pill-btn:active,
+.stam-filter-btn:active,
+.stam-undo-btn:active {
+    transform: scale(0.97);
+}
+
+.stam-btn-primary {
+    background: var(--stam-accent);
+    color: #14171f;
+    border-color: transparent;
+    font-weight: 700;
+}
+
+.stam-btn-danger {
+    background: rgba(232, 98, 98, 0.18);
+    border-color: rgba(232, 98, 98, 0.5);
+    color: #ffb4b4;
+}
+
+.stam-btn-ghost {
+    background: transparent;
+}
+
+.stam-btn-active {
+    border-color: var(--stam-accent);
+    background: rgba(224, 164, 88, 0.18);
+    color: var(--stam-accent);
+}
+
+/* ==========================================================================
+   Slim Top HUD (44px, fixed, safe-area padded, auto-hides on scroll-up)
+   ========================================================================== */
+.stam-hud {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: var(--stam-z-hud);
+    padding-top: env(safe-area-inset-top, 0px);
+    background: var(--stam-bg);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--stam-border);
+    box-shadow: 0 2px 10px var(--stam-shadow);
+    transition: transform 0.22s ease;
+    max-width: 100vw;
+    overflow: hidden;
+}
+
+.stam-hud.stam-hud-hidden {
+    transform: translateY(-105%);
+}
+
+.stam-hud-row {
+    height: var(--stam-hud-height);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 0 6px;
+    width: 100%;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.stam-hud-pill {
+    min-height: 44px;
+    min-width: 44px;
+    flex: 1 1 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 6px;
+    font-size: 12px;
+    line-height: 1.15;
+    color: var(--stam-fg);
+    background: transparent;
+    border: none;
+    border-radius: 8px;
+    cursor: pointer;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.stam-hud-pill-loc {
+    flex: 1.35 1 0;
+    justify-content: flex-start;
+}
+
+.stam-hud-pill-stats {
+    flex: 1.35 1 0;
+}
+
+.stam-hud-pill-cal {
+    flex: 0.85 1 0;
+}
+
+.stam-hud-pill-menu {
+    flex: 0 0 44px;
+    width: 44px;
+    padding: 0;
+}
+
+.stam-hud-truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stam-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex: 0 0 8px;
+    display: inline-block;
+}
+
+.stam-dot-ok { background: var(--stam-ok); }
+.stam-dot-warn { background: var(--stam-warn); }
+.stam-dot-danger { background: var(--stam-danger); }
+
+.stam-dot-pulse {
+    animation: stamPulse 1.4s infinite ease-in-out;
+}
+
+@keyframes stamPulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.4; transform: scale(1.35); }
+}
+
+.stam-hud-hp { color: #ff8c8c; font-weight: 700; }
+.stam-hud-en { color: var(--stam-info); font-weight: 600; }
+.stam-hud-lv {
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 6px;
+    background: rgba(224, 164, 88, 0.2);
+    color: var(--stam-accent);
+    font-weight: 700;
+}
+
+/* ==========================================================================
+   Event Chips (mounted beneath GM chat messages)
+   ========================================================================== */
+.stam-event-chip {
+    margin: 8px 0 4px;
+    padding: 4px 8px;
+    border-radius: 10px;
+    background: var(--stam-surface);
+    border: 1px solid var(--stam-border);
+    color: var(--stam-fg);
+    font-size: 12px;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.stam-event-chip-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.stam-event-chip-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    color: var(--stam-fg);
+    font: inherit;
+    text-align: left;
+    padding: 4px;
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.stam-event-chip-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.stam-event-chip-reverted {
+    opacity: 0.65;
+    border-style: dashed;
+}
+
+.stam-undo-btn {
+    white-space: nowrap;
+    flex: 0 0 auto;
+    padding: 0 12px;
+}
+
+.stam-event-chip-details {
+    border-top: 1px solid var(--stam-border);
+    padding: 8px 4px 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--stam-muted);
+    font-size: 12px;
+}
+
+/* ==========================================================================
+   Contextual Action Strip (floating above ST input / Bottom Nav)
+   ========================================================================== */
+.stam-action-strip {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(var(--stam-nav-height) + var(--stam-send-bar-height, 56px) + env(safe-area-inset-bottom, 0px));
+    z-index: var(--stam-z-strip);
+    background: var(--stam-bg);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-top: 1px solid var(--stam-border);
+    padding: 4px 8px;
+    max-width: 100vw;
+    overflow: hidden;
+}
+
+.stam-action-strip.stam-strip-collapsed .stam-strip-body {
+    display: none;
+}
+
+.stam-strip-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    overflow: hidden;
+}
+
+.stam-strip-scroll {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding: 2px 2px 2px 0;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.stam-strip-scroll::-webkit-scrollbar {
+    display: none;
+}
+
+.stam-chip-btn {
+    flex: 0 0 auto;
+    font-size: 12px;
+    padding: 0 10px;
+    white-space: nowrap;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    border-radius: 999px;
+}
+
+.stam-pending-roll {
+    margin-top: 6px;
+    padding: 4px 8px;
+    border-radius: 10px;
+    background: rgba(78, 201, 139, 0.14);
+    border: 1px solid rgba(78, 201, 139, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.stam-roller-panel {
+    margin-top: 6px;
+    padding: 10px;
+    border-radius: var(--stam-radius);
+    background: var(--stam-surface);
+    border: 1px solid var(--stam-border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stam-roller-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+/* ==========================================================================
+   Bottom Navigation Bar (52px, safe-area padded)
+   ========================================================================== */
+.stam-bottom-nav {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--stam-z-nav);
+    height: calc(var(--stam-nav-height) + env(safe-area-inset-bottom, 0px));
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+    background: var(--stam-bg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border-top: 1px solid var(--stam-border);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    padding-left: 4px;
+    padding-right: 4px;
+    gap: 4px;
+    max-width: 100vw;
+}
+
+.stam-nav-btn {
+    width: 100%;
+    height: 44px;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 4px;
+    font-size: 11px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--stam-muted);
+}
+
+.stam-nav-btn.stam-nav-active {
+    color: var(--stam-accent);
+    background: rgba(224, 164, 88, 0.14);
+    border-color: rgba(224, 164, 88, 0.35);
+    font-weight: 700;
+}
+
+.stam-nav-icon {
+    font-size: 15px;
+    line-height: 1;
+}
+
+/* ==========================================================================
+   Two-Stage Bottom Sheet Drawer (55dvh Peek / 95dvh Expanded)
+   ========================================================================== */
+.stam-sheet-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--stam-z-backdrop);
+    background: rgba(0, 0, 0, 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.2s ease;
+}
+
+.stam-sheet-backdrop.stam-open {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.stam-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: var(--stam-z-sheet);
+    background: var(--stam-surface-solid);
+    color: var(--stam-fg);
+    border-top-left-radius: 18px;
+    border-top-right-radius: 18px;
+    border-top: 1px solid var(--stam-border);
+    box-shadow: 0 -8px 30px var(--stam-shadow);
+    display: flex;
+    flex-direction: column;
+    max-width: 100vw;
+    height: 55dvh;
+    max-height: 95dvh;
+    transform: translateY(105%);
+    transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), height 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+    padding-bottom: calc(var(--stam-nav-height) + env(safe-area-inset-bottom, 0px));
+    overflow: hidden;
+}
+
+.stam-sheet.stam-sheet-peek {
+    transform: translateY(0);
+    height: 55dvh;
+}
+
+.stam-sheet.stam-sheet-expanded {
+    transform: translateY(0);
+    height: 95dvh;
+}
+
+.stam-sheet-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--stam-border);
+    flex: 0 0 auto;
+    gap: 6px;
+}
+
+.stam-sheet-handle {
+    flex: 1 1 auto;
+    background: transparent;
+    border: none;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px;
+}
+
+.stam-sheet-pill-bar {
+    width: 40px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--stam-muted);
+    opacity: 0.7;
+}
+
+.stam-sheet-title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--stam-fg);
+}
+
+.stam-sheet-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    -webkit-overflow-scrolling: touch;
+}
+
+.stam-sheet-content > * {
+    flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Shared Cards, Meters, Forms & Badges inside Tabs
+   ========================================================================== */
+.stam-card {
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--stam-border);
+    border-radius: var(--stam-radius);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.stam-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.stam-card-title {
+    font-size: 14px;
+    font-weight: 700;
+    margin: 0;
+}
+
+.stam-muted {
+    color: var(--stam-muted);
+    font-size: 12px;
+}
+
+.stam-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.stam-meter {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.1);
+    overflow: hidden;
+}
+
+.stam-meter-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--stam-accent);
+    transition: width 0.2s ease;
+}
+
+.stam-meter-hp { background: var(--stam-danger); }
+.stam-meter-en { background: var(--stam-info); }
+.stam-meter-ok { background: var(--stam-ok); }
+.stam-meter-warn { background: var(--stam-warn); }
+
+.stam-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--stam-fg);
+}
+
+.stam-badge-warn {
+    background: rgba(240, 173, 78, 0.2);
+    color: #ffd38a;
+    border: 1px solid rgba(240, 173, 78, 0.5);
+}
+
+.stam-badge-danger {
+    background: rgba(232, 98, 98, 0.22);
+    color: #ffb4b4;
+    border: 1px solid rgba(232, 98, 98, 0.5);
+}
+
+.stam-badge-ok {
+    background: rgba(78, 201, 139, 0.2);
+    color: #9ff0c5;
+    border: 1px solid rgba(78, 201, 139, 0.45);
+}
+
+.stam-input,
+.stam-select,
+.stam-textarea {
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid var(--stam-border);
+    background: rgba(0, 0, 0, 0.28);
+    color: var(--stam-fg);
+    font: inherit;
+    font-size: 14px;
+}
+
+.stam-textarea {
+    min-height: 92px;
+    resize: vertical;
+}
+
+.stam-filter-bar {
+    display: flex;
+    flex: 0 0 auto;
+    min-height: 46px;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+}
+
+.stam-filter-bar::-webkit-scrollbar {
+    display: none;
+}
+
+.stam-filter-btn {
+    flex: 0 0 auto;
+    font-size: 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.stam-item-card {
+    border: 1px solid var(--stam-border);
+    border-radius: 10px;
+    padding: 10px;
+    background: rgba(255, 255, 255, 0.03);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.stam-item-contraband {
+    border-color: rgba(240, 173, 78, 0.65);
+    background: rgba(240, 173, 78, 0.08);
+}
+
+.stam-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+/* ==========================================================================
+   Non-Blocking Mobile Toast (Sidecar failure Retry & status notices)
+   ========================================================================== */
+.stam-toast-stack {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--stam-nav-height) + var(--stam-send-bar-height, 56px) + 74px + env(safe-area-inset-bottom, 0px));
+    z-index: var(--stam-z-toast);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+}
+
+.stam-toast {
+    pointer-events: auto;
+    background: var(--stam-surface-elevated);
+    color: var(--stam-fg);
+    border: 1px solid var(--stam-border);
+    border-left: 4px solid var(--stam-accent);
+    border-radius: 12px;
+    padding: 8px 10px;
+    box-shadow: 0 6px 20px var(--stam-shadow);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+}
+
+.stam-toast-error { border-left-color: var(--stam-danger); }
+.stam-toast-warn { border-left-color: var(--stam-warn); }
+.stam-toast-ok { border-left-color: var(--stam-ok); }
+
+/* ==========================================================================
+   Extension Settings Launcher (inside ST #extensions_settings2)
+   ========================================================================== */
+.stam-settings-launcher {
+    border: 1px solid var(--stam-border);
+    border-radius: var(--stam-radius);
+    padding: 10px;
+    margin: 8px 0;
+    background: var(--stam-surface-solid);
+    color: var(--stam-fg);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+/* Give native ST chat & input bar breathing room when HUD + Strip + Bottom Nav are active */
+body.stam-active-chat #send_form {
+    box-sizing: border-box;
+    margin-bottom: calc(var(--stam-nav-height) + env(safe-area-inset-bottom, 0px));
+}
+
+body.stam-active-chat #chat {
+    padding-top: calc(var(--stam-hud-height) + env(safe-area-inset-top, 0px) + 8px);
+    padding-bottom: calc(var(--stam-nav-height) + var(--stam-send-bar-height, 56px) + 84px + env(safe-area-inset-bottom, 0px));
+}

@@ -1,0 +1,14 @@
+{
+  "name": "st-adventure-mode",
+  "version": "0.1.0",
+  "description": "Mobile-first SillyTavern Story / Adventure Mode extension supporting TTRPG and CYOA campaigns.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
+  }
+}
