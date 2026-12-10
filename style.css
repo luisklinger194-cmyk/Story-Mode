@@ -787,3 +787,37 @@ body.stam-active-chat #chat {
     background: rgba(224, 164, 88, 0.14);
 }
 
+/* ==========================================================================
+   Phase 3: Interactive SVG Map & Conflict Progress Clocks
+   ========================================================================== */
+.stam-map-viewport {
+    width: 100%;
+    height: 220px;
+    border-radius: 10px;
+    background: radial-gradient(circle at 50% 45%, #232a3d 0%, #141824 100%);
+    border: 1px solid var(--stam-border);
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    position: relative;
+}
+
+.stam-map-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.stam-svg-pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: stamPulse 1.5s infinite ease-in-out;
+}
+
+.stam-conflict-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+

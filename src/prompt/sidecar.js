@@ -4,6 +4,7 @@
  * never mutates Tier 0 / Tier 1 cached prefixes, and fails gracefully with retry support.
  */
 
+import { tickConflictClock } from '../engine/conflicts.js';
 import { applyInventoryOps } from '../engine/inventory.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { extractJsonPayload, validateSidecarDelta } from '../state/validators.js';
@@ -183,7 +184,8 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
         turnsSinceFlush: Number(campaign.memory?.turnsSinceFlush ?? 0),
     };
 
-    const next = structuredClone(campaign);
+    let next = structuredClone(campaign);
+    const previousDay = Number(campaign.calendar?.day ?? 1);
     /** @type {string[]} */
     const chipParts = [];
     /** @type {string[]} */
@@ -267,7 +269,6 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
                 });
                 chipParts.push(`${existing.name} Δ`);
             } else {
-                // Unexpected NPC mid-epoch -> compact 2-line stub in Tier 3 only (AGENTS.md Invariant #2)
                 const stub = `NPC Stub [${npcDelta.name}${npcDelta.role ? ` - ${npcDelta.role}` : ''}]: ${
                     npcDelta.summary || npcDelta.addedFact || 'Encountered mid-scene.'
                 }`;
@@ -290,18 +291,21 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     for (const [polId, amount] of Object.entries(lc.bountyDeltas ?? {})) {
         if (!polId || !amount) continue;
         const nextVal = Math.max(0, (next.player.bounties[polId] ?? 0) + Math.trunc(amount));
-        if (nextVal === 0) {
-            delete next.player.bounties[polId];
-        } else {
-            next.player.bounties[polId] = nextVal;
-        }
+        if (nextVal === 0) delete next.player.bounties[polId];
+        else next.player.bounties[polId] = nextVal;
         chipParts.push(`Bounty ${amount > 0 ? '+' : ''}${amount}g`);
     }
+    let conflictCompleted = false;
     for (const tick of lc.clockTicks ?? []) {
-        const clock = (next.world?.conflicts ?? []).find((c) => c.id === tick.conflictId);
-        if (clock) {
-            clock.filled = Math.max(0, Math.min(clock.segments, (clock.filled ?? 0) + tick.delta));
-            chipParts.push(`${clock.title} ${clock.filled}/${clock.segments}`);
+        const tickRes = tickConflictClock(next, tick.conflictId, tick.delta);
+        if (tickRes.ticked) {
+            next = tickRes.updatedCampaign;
+            const clock = (next.world?.conflicts ?? []).find((c) => c.id === tick.conflictId);
+            if (clock) chipParts.push(`${clock.title} ${clock.filled}/${clock.segments}`);
+            if (tickRes.completed) {
+                conflictCompleted = true;
+                notifications.push(...tickRes.appliedEffects);
+            }
         }
     }
 
@@ -311,7 +315,6 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
         chipParts.push(`+${Math.floor(delta.timeElapsedHours)}h`);
     }
 
-    // Record volatile summary for Tier 3 and increment turn counter
     if (delta.summary || chipParts.length > 0) {
         next.memory.volatileDeltas.push({
             messageIndex,
@@ -328,6 +331,9 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     return {
         updatedCampaign: next,
         undoSnapshot,
+        previousDay,
+        newDay: Number(next.calendar?.day ?? previousDay),
+        conflictCompleted,
         chipSummary: {
             messageIndex,
             parts: chipParts.length > 0 ? chipParts : ['No mechanical changes'],

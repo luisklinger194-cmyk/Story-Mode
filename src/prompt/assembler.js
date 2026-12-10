@@ -4,7 +4,8 @@
  * across turns between Epoch Flushes using deterministic key serialization.
  */
 
-import { evaluateContraband, getEncumbrance } from '../engine/inventory.js';
+import { evaluateJurisdictionStatus } from '../engine/geopolitics.js';
+import { getEncumbrance } from '../engine/inventory.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import {
     canonicalSerialize,
@@ -170,12 +171,12 @@ export function buildTier1Prompt(campaign) {
  */
 export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
     const strategy = getProgressionStrategy(campaign?.progressionMode);
-    const { node, polity, activeLaws } = getActiveJurisdiction(campaign);
+    const jurisdiction = evaluateJurisdictionStatus(campaign);
+    const { node, polity, contraband, heatLevel } = jurisdiction;
     const res = campaign?.player?.resources ?? { hp: 30, maxHp: 30, energy: 10, maxEnergy: 10, currency: 0 };
     const cal = campaign?.calendar ?? { day: 1, hour: 8, season: 'Autumn', era: 'Year 1' };
     const inv = campaign?.player?.inventory ?? { encumbranceMode: 'slots', maxSlots: 12, items: [] };
     const enc = getEncumbrance(inv);
-    const contraband = evaluateContraband(inv, activeLaws);
 
     const equipped = (inv.items ?? [])
         .filter((i) => Boolean(i.equippedSlot))
@@ -190,7 +191,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
         .map(([polId, amt]) => `${polId}:${amt}`);
 
     const urgentConflicts = (campaign?.world?.conflicts ?? [])
-        .filter((c) => c && c.segments > 0 && c.filled / c.segments >= 0.75)
+        .filter((c) => c && !c.completed && c.segments > 0 && c.filled / c.segments >= 0.75)
         .map((c) => `${c.title} (${c.filled}/${c.segments})`);
 
     const volatileDeltas = Array.isArray(campaign?.memory?.volatileDeltas)
@@ -200,7 +201,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
     const lines = [
         '=== TIER 3: LIVE TURN STATE (EPHEMERAL) ===',
         `mode: ${campaign?.playMode ?? 'ttrpg'}${campaign?.playMode === 'cyoa' ? ' (append 3-4 options in <choices>...</choices>)' : ' (structured TTRPG)'}`,
-        `location: ${node?.name ?? 'Unknown'}${polity ? ` (${polity.name})` : ''}`,
+        `location: ${node?.name ?? 'Unknown'}${polity ? ` (${polity.name})` : ''} | heat: ${heatLevel}`,
         `calendar: Day ${cal.day}, ${String(cal.hour).padStart(2, '0')}:00 (${cal.season}, ${cal.era})`,
         `resources: HP ${res.hp}/${res.maxHp} | Energy ${res.energy}/${res.maxEnergy} | Currency ${res.currency}`,
         `progression: ${strategy.formatTier3Summary(campaign?.player, campaign?.world?.powerSystem)}`,

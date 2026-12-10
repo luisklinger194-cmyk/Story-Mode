@@ -5,6 +5,7 @@
  * preserves frozen Tier 0 byte-for-byte, and records an automatic Checkpoint.
  */
 
+import { processDueConflictTicks } from '../engine/conflicts.js';
 import { foldVolatileDeltasIntoBooks } from '../engine/memory-books.js';
 import { extractJsonPayload, isPlainObject } from '../state/validators.js';
 import { buildTier1Prompt } from './assembler.js';
@@ -156,6 +157,7 @@ export async function executeEpochFlush({
     generateRaw = null,
     settings = {},
     reason = 'manual',
+    previousDay = null,
     allowDeterministicFallback = false,
     onBeforeFlushHook = null,
 }) {
@@ -188,9 +190,16 @@ export async function executeEpochFlush({
         summaryText = buildDeterministicChronicleEntry(campaign, turnsToSummarize);
     }
 
-    const next = structuredClone(campaign);
+    let next = structuredClone(campaign);
+    /** @type {string[]} */
+    let appliedConflictEffects = [];
 
-    // Step 1: Optional Phase 3 conflict-clock / faction-turn hook
+    // Step 1: Run any due Conflict Clock ticks & apply world-altering onCompleteEffects (SPEC §4.3)
+    if (typeof previousDay === 'number' && previousDay < (next.calendar?.day ?? 1)) {
+        const conflictResult = processDueConflictTicks(next, previousDay, next.calendar.day);
+        next = conflictResult.updatedCampaign;
+        appliedConflictEffects = conflictResult.appliedEffects;
+    }
     if (typeof onBeforeFlushHook === 'function') {
         onBeforeFlushHook(next);
     }
@@ -251,5 +260,6 @@ export async function executeEpochFlush({
         checkpoint,
         chronicleEntry,
         promotedNpcIds: folded.promotedNpcIds,
+        appliedConflictEffects,
     };
 }

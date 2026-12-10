@@ -3,43 +3,16 @@
  * and non-blocking mobile Toast notifications with Retry actions (SPEC §5.1).
  */
 
-import { evaluateContraband } from '../engine/inventory.js';
-import { getActiveJurisdiction } from '../prompt/assembler.js';
+import { evaluateJurisdictionStatus } from '../engine/geopolitics.js';
 
 /**
- * Computes the law/wanted status color class for HUD Pill 1.
- * @param {Record<string, any>} campaign
- * @returns {{ status: 'ok' | 'warn' | 'danger', label: string }}
- */
-function computeLawStatus(campaign) {
-    const { polity, activeLaws } = getActiveJurisdiction(campaign);
-    const polityId = polity?.id;
-    const bounties = campaign?.player?.bounties ?? {};
-    const activeBounty = polityId ? Number(bounties[polityId] ?? 0) : 0;
-    if (activeBounty > 0) {
-        return { status: 'danger', label: `Bounty ${activeBounty}g` };
-    }
-    const contraband = evaluateContraband(campaign?.player?.inventory, activeLaws);
-    if (contraband.violations.length > 0) {
-        const severe =
-            contraband.highestSeverity === 'imprisonment' ||
-            contraband.highestSeverity === 'execution';
-        return {
-            status: severe ? 'danger' : 'warn',
-            label: `${contraband.violations.length} Contraband`,
-        };
-    }
-    return { status: 'ok', label: 'Clear' };
-}
-
-/**
- * Checks whether any active Conflict Clock is >= 75% full.
+ * Checks whether any active uncompleted Conflict Clock is >= 75% full.
  * @param {Record<string, any>} campaign
  * @returns {boolean}
  */
 function hasUrgentConflict(campaign) {
     const conflicts = Array.isArray(campaign?.world?.conflicts) ? campaign.world.conflicts : [];
-    return conflicts.some((c) => c && c.segments > 0 && c.filled / c.segments >= 0.75);
+    return conflicts.some((c) => c && !c.completed && c.segments > 0 && c.filled / c.segments >= 0.75);
 }
 
 /**
@@ -136,11 +109,10 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
      * @param {Record<string, any>} campaign
      */
     function render(campaign) {
-        const { node } = getActiveJurisdiction(campaign);
-        const law = computeLawStatus(campaign);
-        lawDot.className = `stam-dot stam-dot-${law.status}`;
-        locLabel.textContent = node?.name ?? 'Unknown';
-        locBtn.title = `${node?.name ?? 'Unknown'} — ${law.label}`;
+        const status = evaluateJurisdictionStatus(campaign);
+        lawDot.className = `stam-dot stam-dot-${status.hudTone}`;
+        locLabel.textContent = status.node?.name ?? 'Unknown';
+        locBtn.title = `${status.node?.name ?? 'Unknown'} — ${status.label} (${status.heatLevel})`;
 
         const res = campaign?.player?.resources ?? { hp: 0, maxHp: 0, energy: 0, maxEnergy: 0 };
         const prog = campaign?.player?.progression ?? {};

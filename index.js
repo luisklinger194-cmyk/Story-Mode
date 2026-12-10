@@ -4,6 +4,12 @@
  * runs 4-tier prompt assembly, async sidecar extraction, Epoch Flush compaction, and mobile UI shell.
  */
 
+import {
+    hasDueConflictTicks,
+    processDueConflictTicks,
+    tickConflictClock,
+} from './src/engine/conflicts.js';
+import { resolveTravel } from './src/engine/map-graph.js';
 import { assemblePromptStack, parseCyoaChoices } from './src/prompt/assembler.js';
 import { executeEpochFlush, shouldTriggerEpochFlush } from './src/prompt/epoch-flush.js';
 import { applyValidatedDelta, extractTurnDelta } from './src/prompt/sidecar.js';
@@ -15,16 +21,11 @@ import { createHudController, renderEventChip } from './src/ui/hud.js';
 import { renderSettingsLauncher } from './src/ui/settings-launcher.js';
 import { createBagTabRenderer } from './src/ui/tabs/bag-tab.js';
 import { renderCharacterTab } from './src/ui/tabs/character-tab.js';
-import { createCodexTabRenderer, renderWorldPreviewTab } from './src/ui/tabs/codex-tab.js';
+import { createCodexTabRenderer } from './src/ui/tabs/codex-tab.js';
+import { createWorldTabRenderer } from './src/ui/tabs/world-tab.js';
 import { mountPersonaWizard } from './src/ui/wizards/persona-wizard.js';
 import { mountWorldWizard } from './src/ui/wizards/world-wizard.js';
 
-/**
- * Bootstraps an isolated instance of Adventure Mode against a live or mock STBridge.
- * @param {Object} [options]
- * @param {import('./src/st-bridge.js').STBridge} [options.bridge]
- * @param {HTMLElement} [options.mountContainer]
- */
 export function initAdventureMode(options = {}) {
     const bridge = options.bridge ?? createSTBridge();
     const store = createCampaignStore(bridge);
@@ -33,6 +34,7 @@ export function initAdventureMode(options = {}) {
 
     const renderBagTab = createBagTabRenderer();
     const renderCodexTab = createCodexTabRenderer();
+    const renderWorldTab = createWorldTabRenderer();
 
     /** @type {HTMLElement | null} */
     let rootEl = null;
@@ -74,7 +76,7 @@ export function initAdventureMode(options = {}) {
         bridge.setExtensionPrompt(EXTENSION_KEY, '', PROMPT_TYPES.NONE);
     }
 
-    async function runEpochFlush(campaignId, reason = 'manual') {
+    async function runEpochFlush(campaignId, reason = 'manual', flushOpts = {}) {
         const campaign = store.getCampaign(campaignId);
         if (!campaign) return;
         const settings = store.getSettings();
@@ -84,7 +86,8 @@ export function initAdventureMode(options = {}) {
             generateRaw: (req) => bridge.generateRaw(req),
             settings,
             reason,
-            allowDeterministicFallback: reason === 'manual',
+            previousDay: flushOpts.previousDay ?? null,
+            allowDeterministicFallback: reason === 'manual' || reason === 'travel' || reason === 'faction_turn',
         });
 
         if (!res.ok) {
@@ -93,19 +96,76 @@ export function initAdventureMode(options = {}) {
                 message: 'Epoch compaction failed. State preserved.',
                 tone: 'error',
                 actionLabel: 'Retry',
-                onAction: () => void runEpochFlush(campaignId, reason),
+                onAction: () => void runEpochFlush(campaignId, reason, flushOpts),
             });
             return;
         }
 
         store.updateCampaign(campaignId, () => res.updatedCampaign);
-        const promotedMsg = res.promotedNpcIds.length
-            ? ` · ${res.promotedNpcIds.length} NPC book(s) promoted`
-            : '';
+        const notes = [];
+        if (res.promotedNpcIds.length) notes.push(`${res.promotedNpcIds.length} NPC book(s) promoted`);
+        if (res.appliedConflictEffects?.length) notes.push(res.appliedConflictEffects[0]);
         showToast({
-            message: `Epoch ${res.checkpoint.epoch} compacted & checkpointed${promotedMsg}`,
+            message: `Epoch ${res.checkpoint.epoch} compacted${notes.length ? ` · ${notes.join(' · ')}` : ''}`,
             tone: 'ok',
         });
+    }
+
+    async function handleTravelToNode(campaignId, targetNodeId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const res = resolveTravel(campaign, targetNodeId);
+        if (!res.ok) {
+            showToast({ message: res.error, tone: 'warn' });
+            return;
+        }
+        store.updateCampaign(campaignId, () => res.updatedCampaign);
+        const warn = res.contraband.violations.length
+            ? ` · ⚠ ${res.contraband.violations.length} contraband flagged!`
+            : '';
+        showToast({ message: `${res.travelSummary}${warn}`, tone: warn ? 'warn' : 'ok' });
+        await runEpochFlush(campaignId, 'travel', { previousDay: res.previousDay });
+    }
+
+    async function handleTickConflict(campaignId, conflictId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const res = tickConflictClock(campaign, conflictId, 1);
+        if (!res.ticked) return;
+        store.updateCampaign(campaignId, () => res.updatedCampaign);
+        if (res.completed) {
+            showToast({
+                message: `World Event: ${res.appliedEffects.join(' · ') || 'Conflict completed'}`,
+                tone: 'warn',
+            });
+            await runEpochFlush(campaignId, 'conflict_completed');
+        }
+    }
+
+    async function handleAdvanceDays(campaignId, days) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const prevDay = campaign.calendar.day;
+        const nextDay = prevDay + Math.max(1, Math.floor(days));
+        const shifted = structuredClone(campaign);
+        shifted.calendar.day = nextDay;
+        const tickResult = processDueConflictTicks(shifted, prevDay, nextDay);
+        store.updateCampaign(campaignId, () => tickResult.updatedCampaign);
+        if (tickResult.completedConflicts.length > 0) {
+            showToast({
+                message: `Day ${nextDay}: ${tickResult.appliedEffects.join(' · ')}`,
+                tone: 'warn',
+            });
+            await runEpochFlush(campaignId, 'faction_turn');
+        } else if (tickResult.tickedConflicts.length > 0) {
+            showToast({
+                message: `Day ${nextDay}: ${tickResult.tickedConflicts.length} conflict clock(s) ticked.`,
+                tone: 'info',
+            });
+            await runEpochFlush(campaignId, 'faction_turn');
+        } else {
+            showToast({ message: `Advanced to Day ${nextDay}.`, tone: 'info' });
+        }
     }
 
     function mountUiShell() {
@@ -169,7 +229,12 @@ export function initAdventureMode(options = {}) {
                         onToast: showToast,
                     });
                 } else if (tabId === 'world') {
-                    renderWorldPreviewTab(contentEl, { campaign });
+                    renderWorldTab(contentEl, {
+                        campaign,
+                        onTravel: (nodeId) => void handleTravelToNode(campaign.campaignId, nodeId),
+                        onTickConflict: (cId) => void handleTickConflict(campaign.campaignId, cId),
+                        onAdvanceDays: (days) => void handleAdvanceDays(campaign.campaignId, days),
+                    });
                 } else {
                     renderCodexTab(contentEl, {
                         campaign,
@@ -307,8 +372,13 @@ export function initAdventureMode(options = {}) {
         }
 
         const trigger = shouldTriggerEpochFlush(applied.updatedCampaign, settings);
-        if (trigger.triggered) {
-            await runEpochFlush(campaignId, trigger.reason ?? 'turn_threshold');
+        const dueConflict = hasDueConflictTicks(applied.updatedCampaign, applied.previousDay, applied.newDay);
+        if (trigger.triggered || dueConflict || applied.conflictCompleted) {
+            await runEpochFlush(
+                campaignId,
+                dueConflict ? 'faction_turn' : applied.conflictCompleted ? 'conflict_completed' : (trigger.reason ?? 'turn_threshold'),
+                { previousDay: applied.previousDay },
+            );
         }
     }
 
