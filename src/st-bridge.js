@@ -45,6 +45,8 @@ export const ST_EVENTS = Object.freeze({
     CHAT_CHANGED: 'CHAT_CHANGED',
     MESSAGE_DELETED: 'MESSAGE_DELETED',
     MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+    MESSAGE_EDITED: 'MESSAGE_EDITED',
+    MESSAGE_UPDATED: 'MESSAGE_UPDATED',
 });
 
 /**
@@ -163,6 +165,12 @@ export function createSTBridge(adapterOverride = null) {
             else if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
         },
 
+        saveMetadataDebounced() {
+            const ctx = resolveLiveSTContext();
+            if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
+            else if (typeof ctx?.saveMetadata === 'function') void ctx.saveMetadata();
+        },
+
         getCurrentChatId() {
             const ctx = resolveLiveSTContext();
             if (typeof ctx?.getCurrentChatId === 'function') return ctx.getCurrentChatId() ?? null;
@@ -205,12 +213,16 @@ export function createSTBridge(adapterOverride = null) {
             if (typeof ctx.generateRaw !== 'function') {
                 throw new Error('SillyTavern generateRaw API unavailable.');
             }
+            // Structured output only exists on Chat Completion. `returnInvalid` makes SillyTavern hand back
+            // unparseable text instead of '{}', so our own extractor still gets a chance at it.
+            const mainApi = typeof ctx.mainApi === 'string' ? ctx.mainApi : 'openai';
             const payload = {
                 prompt: req.prompt,
                 systemPrompt: req.systemPrompt ?? '',
-                jsonSchema: req.jsonSchema,
                 responseLength: maxTokens,
-                ...(req.signal ? { signal: req.signal } : {}),
+                ...(req.jsonSchema && mainApi === 'openai'
+                    ? { jsonSchema: { ...req.jsonSchema, returnInvalid: true } }
+                    : {}),
             };
             const output = await ctx.generateRaw(payload);
             return typeof output === 'string' ? output : String(output ?? '');

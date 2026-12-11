@@ -24,7 +24,34 @@ export const SIDECAR_SYSTEM_PROMPT = [
     '  "timeElapsedHours": number,',
     '  "summary": string',
     '}',
+    'Always include "summary" (one short sentence), even when nothing else changed.',
 ].join('\n');
+
+const NUMBER = { type: 'number' };
+const STRING = { type: 'string' };
+
+/**
+ * JSON schema sent as a structured-output hint on Chat Completion backends. Loose on purpose
+ * (no strict mode): the real gatekeeper is `validateSidecarDelta`.
+ */
+export const SIDECAR_JSON_SCHEMA = Object.freeze({
+    name: 'adventure_state_delta',
+    description: 'Mechanical state changes caused by the latest story exchange.',
+    strict: false,
+    value: {
+        type: 'object',
+        properties: {
+            resourceDeltas: { type: 'object', properties: { hp: NUMBER, energy: NUMBER, currency: NUMBER } },
+            inventoryOps: { type: 'array', items: { type: 'object' } },
+            progressionOps: { type: 'object' },
+            npcDeltas: { type: 'array', items: { type: 'object' } },
+            lawAndConflictOps: { type: 'object' },
+            timeElapsedHours: NUMBER,
+            summary: STRING,
+        },
+        required: ['summary'],
+    },
+});
 
 /**
  * Builds a compact sidecar extraction prompt from current state and last 1-2 turns.
@@ -103,17 +130,23 @@ export async function extractTurnDelta({
                 reject(new Error(`Sidecar timed out after ${timeoutMs}ms.`));
             }, Math.max(50, timeoutMs));
         });
+        const callModel = (withSchema) =>
+            Promise.race([
+                generateRaw({
+                    prompt,
+                    systemPrompt: SIDECAR_SYSTEM_PROMPT,
+                    connectionProfile: connectionProfile || undefined,
+                    maxTokens,
+                    signal: controller?.signal,
+                    ...(withSchema ? { jsonSchema: SIDECAR_JSON_SCHEMA } : {}),
+                }),
+                timeoutPromise,
+            ]);
 
-        const rawText = await Promise.race([
-            generateRaw({
-                prompt,
-                systemPrompt: SIDECAR_SYSTEM_PROMPT,
-                connectionProfile: connectionProfile || undefined,
-                maxTokens,
-                signal: controller?.signal,
-            }),
-            timeoutPromise,
-        ]);
+        let rawText = await callModel(true);
+        // SillyTavern answers '{}' when a source cannot honour the schema. A real reply always
+        // carries "summary", so an empty object means "ask again without the schema".
+        if (String(rawText ?? '').trim() === '{}') rawText = await callModel(false);
 
         const extracted = extractJsonPayload(rawText);
         if (!extracted.ok) return { ok: false, error: extracted.error, retryPayload };

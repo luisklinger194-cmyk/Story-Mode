@@ -113,6 +113,9 @@ export function createMockSTAdapter(options = {}) {
         async saveMetadata() {
             state.saveMetadataCount += 1;
         },
+        saveMetadataDebounced() {
+            state.saveMetadataCount += 1;
+        },
         getCurrentChatId() {
             return currentChatId;
         },

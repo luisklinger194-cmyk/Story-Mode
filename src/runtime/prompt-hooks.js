@@ -95,6 +95,7 @@ export function syncTextCompletionFallback({ bridge, store, genType }) {
  * @param {Record<string, any>} params.eventData
  * @param {string} params.genType
  * @param {(toast: Record<string, any>) => void} params.showToast
+ * @param {(info: { totalChars: number, keptChars: number }) => void} [params.onContextTruncated]
  * @returns {string | null} Consumed roll summary if a roll was consumed
  */
 export function applyChatCompletionPrompt({
@@ -104,6 +105,7 @@ export function applyChatCompletionPrompt({
     eventData,
     genType,
     showToast,
+    onContextTruncated,
 }) {
     const campaign = store.getBoundCampaign();
     if (!campaign || !eventData || !Array.isArray(eventData.chat)) return null;
@@ -125,8 +127,12 @@ export function applyChatCompletionPrompt({
             cacheControlMode: cacheMode === 'anthropic' ? 'anthropic' : 'none',
             fullChatMessages: bridge.getChatMessages(),
             generationType: genType,
+            preservedContextMaxChars: settings.preservedContextMaxChars,
         },
     );
+    if (assembled.preservedContext.truncated && !eventData.dryRun) {
+        onContextTruncated?.(assembled.preservedContext);
+    }
     const report = telemetryMonitor.record(campaign, eventData.chat, settings, assembled);
     if (report.driftDetected) {
         showToast({ message: report.mutationAlerts[0].message, tone: 'warn' });
@@ -156,12 +162,11 @@ export function processMessageSwipe({ bridge, store, messageIndex }) {
     let changed = false;
     if (prevSwipe && prevSwipe.applied && !prevSwipe.chipSummary?.reverted) {
         const entryView = store.getUndoEntry(campaignId, messageIndex);
+        // Hydrated entries have no snapshot (it is never persisted), so fall back to the inverse delta.
+        const useSnapshot = Boolean(prevSwipe.snapshot) && (entryView?.isLatest || !prevSwipe.delta);
         store.updateCampaign(campaignId, (draft) => {
-            if (entryView?.isLatest || !prevSwipe.delta) {
-                restoreFullUndoSnapshot(draft, prevSwipe.snapshot);
-            } else {
-                applyScopedInverseDelta(draft, prevSwipe.delta);
-            }
+            if (useSnapshot) restoreFullUndoSnapshot(draft, prevSwipe.snapshot);
+            else if (prevSwipe.delta) applyScopedInverseDelta(draft, prevSwipe.delta);
         });
         prevSwipe.applied = false;
         prevSwipe.chipSummary.reverted = true;
@@ -189,5 +194,6 @@ export function processMessageSwipe({ bridge, store, messageIndex }) {
     if (msg) {
         store.setLatestChoices(parseCyoaChoices(String(msg.mes ?? '')).choices);
     }
+    store.persistUndo?.(campaignId);
     return changed;
 }

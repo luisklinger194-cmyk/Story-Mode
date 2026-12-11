@@ -6,6 +6,7 @@
 import { createNpcMemoryBook } from '../engine/memory-books.js';
 import { powerScalingStrategy } from '../engine/progression/power-scaling.js';
 import { statSkillStrategy } from '../engine/progression/stat-skill.js';
+import { resolveSnapshotWithPool } from './checkpoint-pool.js';
 import { isSafeIdentifier, SEASONS } from './constants.js';
 import {
     clampNumber,
@@ -224,7 +225,14 @@ export function validateCampaignState(raw) {
     const mem = isPlainObject(clean.memory) ? clean.memory : {};
     const meta = isPlainObject(clean.meta) ? clean.meta : {};
     const core = validateCampaignCoreSlice(clean, progressionMode);
-    const checkpoints = validateCheckpoints(clean.checkpoints, progressionMode);
+    // Checkpoints are validated in full form; the store compacts them into a pool again afterwards.
+    const pool = isPlainObject(clean.checkpointPool) ? clean.checkpointPool : {};
+    const resolvedCheckpoints = Array.isArray(clean.checkpoints)
+        ? clean.checkpoints.map((cp) =>
+              isPlainObject(cp) ? { ...cp, snapshot: resolveSnapshotWithPool(pool, cp.snapshot) } : cp,
+          )
+        : [];
+    const checkpoints = validateCheckpoints(resolvedCheckpoints, progressionMode);
 
     const rawActiveCp = cleanString(mem.activeCheckpointId, '', 100);
     const maxCpSeq = checkpoints.reduce((acc, cp) => {

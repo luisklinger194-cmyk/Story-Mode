@@ -4,8 +4,10 @@
  */
 
 import { buildTier0Prompt, buildTier1Prompt } from '../prompt/assembler.js';
+import { compactCheckpoints } from './checkpoint-pool.js';
 import { compareCodePoint, EXTENSION_KEY } from './constants.js';
 import { createDefaultCampaign } from './defaults.js';
+import { DEFAULT_EXTENSION_SETTINGS, normalizeSettings } from './settings.js';
 import {
     CURRENT_SCHEMA_VERSION,
     exportCampaignToJson,
@@ -20,22 +22,7 @@ import {
 
 export { createDefaultCampaign };
 
-export const DEFAULT_EXTENSION_SETTINGS = Object.freeze({
-    cacheControlMode: 'auto', // 'auto' | 'anthropic' | 'none'
-    sidecarEnabled: true,
-    sidecarTimeoutMs: 15000,
-    compactorTimeoutMs: 25000,
-    generatorTimeoutMs: 45000,
-    generatorMaxTokens: 2560,
-    maxCheckpoints: 25,
-    stripChoicesFromDisplay: false,
-    autoSendChoiceChips: false,
-    epochTurnLimit: 12,
-    slidingWindowTurns: 6,
-    sidecarConnectionProfile: '',
-    compactorConnectionProfile: '',
-    generatorConnectionProfile: '',
-});
+export { DEFAULT_EXTENSION_SETTINGS };
 
 /**
  * Shallow-clones campaign top-level and deep-clones active mutable slices without
@@ -55,6 +42,9 @@ function cloneCampaignForUpdate(existing, cloneCheckpoints) {
         checkpoints: cloneCheckpoints
             ? structuredClone(existing.checkpoints ?? [])
             : (existing.checkpoints ?? []),
+        checkpointPool: cloneCheckpoints
+            ? structuredClone(existing.checkpointPool ?? {})
+            : (existing.checkpointPool ?? {}),
     };
 }
 
@@ -77,15 +67,12 @@ export function createCampaignStore(bridge) {
         if (!rootSettings[EXTENSION_KEY] || typeof rootSettings[EXTENSION_KEY] !== 'object') {
             rootSettings[EXTENSION_KEY] = {
                 schemaVersion: CURRENT_SCHEMA_VERSION,
-                settings: { ...DEFAULT_EXTENSION_SETTINGS },
+                settings: normalizeSettings({}),
                 campaigns: {},
             };
         }
         const bucket = rootSettings[EXTENSION_KEY];
-        bucket.settings =
-            bucket.settings && typeof bucket.settings === 'object'
-                ? { ...DEFAULT_EXTENSION_SETTINGS, ...bucket.settings }
-                : { ...DEFAULT_EXTENSION_SETTINGS };
+        bucket.settings = normalizeSettings(bucket.settings);
         if (!bucket.campaigns || typeof bucket.campaigns !== 'object') {
             bucket.campaigns = {};
         }
@@ -96,6 +83,41 @@ export function createCampaignStore(bridge) {
         for (const fn of [...listeners]) {
             fn({ type, campaignId });
         }
+    }
+
+    /** Writes the undo entries of the bound campaign into chat metadata so chips survive a reload. */
+    function persistUndo(campaignId) {
+        const meta = bridge.getChatMetadata();
+        const binding = meta?.[EXTENSION_KEY];
+        if (!binding || binding.campaignId !== campaignId) return;
+        binding.undo = { campaignId, entries: undoReg.exportEntries(campaignId) };
+        if (typeof bridge.saveMetadataDebounced === 'function') bridge.saveMetadataDebounced();
+        else void bridge.saveMetadata();
+    }
+
+    /**
+     * Reverts one message's applied delta. A full snapshot is only used for the latest turn and only
+     * while it is still in memory; otherwise the stored delta is inverted (B7).
+     * @returns {'full' | 'inverse' | null}
+     */
+    function revertUndoEntry(store, campaignId, messageIndex) {
+        const entry = undoReg.get(campaignId, messageIndex);
+        if (!entry || entry.chipSummary.reverted) return null;
+        const useSnapshot = Boolean(entry.snapshot) && (entry.isLatest || !entry.delta);
+        if (!useSnapshot && !entry.delta) return null;
+        const updated = store.updateCampaign(campaignId, (draft) => {
+            if (useSnapshot) restoreFullUndoSnapshot(draft, entry.snapshot);
+            else applyScopedInverseDelta(draft, entry.delta);
+        });
+        if (!updated) return null;
+        const rec = undoReg.getRecord(campaignId, messageIndex);
+        const activeSwipe = rec?.swipes.get(rec.activeSwipeId);
+        if (activeSwipe) {
+            activeSwipe.applied = false;
+            activeSwipe.chipSummary.reverted = true;
+        }
+        persistUndo(campaignId);
+        return useSnapshot ? 'full' : 'inverse';
     }
 
     return {
@@ -111,7 +133,7 @@ export function createCampaignStore(bridge) {
 
         updateSettings(partial) {
             const root = ensureRoot();
-            root.settings = { ...root.settings, ...partial };
+            root.settings = normalizeSettings({ ...root.settings, ...partial });
             bridge.saveSettingsDebounced();
             notify('settings_updated', this.getBoundCampaignId());
             return { ...root.settings };
@@ -224,9 +246,12 @@ export function createCampaignStore(bridge) {
 
             if (options.rebuildTier0) next.memory.cachedTier0 = buildTier0Prompt(next);
             if (options.rebuildTier1) next.memory.cachedTier1 = buildTier1Prompt(next);
-            if (options.clearUndo) undoReg.clear(campaignId);
-
             root.campaigns[campaignId] = next;
+            if (options.clearUndo) {
+                undoReg.clear(campaignId);
+                persistUndo(campaignId);
+            }
+
             bridge.saveSettingsDebounced();
             notify('campaign_updated', campaignId);
             return next;
@@ -301,7 +326,22 @@ export function createCampaignStore(bridge) {
         handleChatChanged() {
             pendingRoll = null;
             latestChoices = [];
+            this.hydrateUndoFromChat();
             notify('chat_changed', this.getBoundCampaignId());
+        },
+
+        /** Loads persisted event chips for the bound campaign from chat metadata. */
+        hydrateUndoFromChat() {
+            const campaignId = this.getBoundCampaignId();
+            if (!campaignId) return 0;
+            const saved = bridge.getChatMetadata()?.[EXTENSION_KEY]?.undo;
+            if (!saved || saved.campaignId !== campaignId) return 0;
+            return undoReg.hydrate(campaignId, saved.entries, bridge.getChatMessages());
+        },
+
+        /** Saves the undo registry after code outside the store changed a record in place. */
+        persistUndo(campaignId) {
+            persistUndo(campaignId);
         },
 
         exportCampaign(campaignId) {
@@ -322,6 +362,7 @@ export function createCampaignStore(bridge) {
             campaign.memory.cachedTier0 = buildTier0Prompt(campaign);
             campaign.memory.cachedTier1 = buildTier1Prompt(campaign);
             campaign.meta = { boundChatId: null };
+            compactCheckpoints(campaign);
             root.campaigns[campaign.campaignId] = campaign;
             bridge.saveSettingsDebounced();
             if (options.bindToCurrentChat) {
@@ -334,11 +375,13 @@ export function createCampaignStore(bridge) {
 
         clearUndoHistory(campaignId) {
             undoReg.clear(campaignId);
+            if (campaignId) persistUndo(campaignId);
             notify('undo_cleared', campaignId ?? null);
         },
 
         recordUndoEntry(campaignId, messageIndex, snapshot, chipSummary, meta = {}) {
             undoReg.record(campaignId, messageIndex, snapshot, chipSummary, meta);
+            persistUndo(campaignId);
             notify('undo_recorded', campaignId);
         },
 
@@ -362,26 +405,19 @@ export function createCampaignStore(bridge) {
          * @param {number} messageIndex
          */
         undoMessageDelta(campaignId, messageIndex) {
-            const entry = undoReg.get(campaignId, messageIndex);
-            if (!entry || entry.chipSummary.reverted) return false;
-            const updated = this.updateCampaign(campaignId, (draft) => {
-                if (entry.isLatest || !entry.delta) {
-                    restoreFullUndoSnapshot(draft, entry.snapshot);
-                } else {
-                    applyScopedInverseDelta(draft, entry.delta);
-                }
-            });
-            if (!updated) return false;
-            entry.chipSummary.reverted = true;
-            entry.applied = false;
-            const rec = undoReg.getRecord(campaignId, messageIndex);
-            const activeSwipe = rec?.swipes.get(rec.activeSwipeId);
-            if (activeSwipe) {
-                activeSwipe.applied = false;
-                activeSwipe.chipSummary.reverted = true;
-            }
+            const mode = revertUndoEntry(this, campaignId, messageIndex);
+            if (!mode) return false;
             notify('delta_reverted', campaignId);
             return true;
+        },
+
+        /**
+         * Same as `undoMessageDelta` but reports how the turn was reverted, which the edit
+         * handler needs to decide whether the re-run counts as a new turn.
+         * @returns {'full' | 'inverse' | null}
+         */
+        revertMessageDelta(campaignId, messageIndex) {
+            return revertUndoEntry(this, campaignId, messageIndex);
         },
 
         /**
@@ -408,6 +444,7 @@ export function createCampaignStore(bridge) {
                     if (updated) anyReverted = true;
                 }
             }
+            if (deletedEntries.length > 0) persistUndo(campaignId);
             if (anyReverted) notify('delta_reverted', campaignId);
             return anyReverted;
         },

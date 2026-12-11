@@ -23,6 +23,7 @@ import { mountWorldWizard } from './src/ui/wizards/world-wizard.js';
 export function initAdventureMode(options = {}) {
     const bridge = options.bridge ?? createSTBridge();
     const store = createCampaignStore(bridge);
+    store.hydrateUndoFromChat();
     const telemetryMonitor = createTelemetryMonitor();
     const mountParent =
         options.mountContainer ?? (typeof document !== 'undefined' ? document.body : null);
@@ -136,7 +137,12 @@ export function initAdventureMode(options = {}) {
                         store,
                         bridge,
                         onToast: showToast,
-                        onCancel: () => { activeWizard = null; sheet?.openTab('codex', 'peek'); },
+                        onCancel: () => {
+                            activeWizard = null;
+                            // Opened from the extension card on an unbound chat: close the shell again.
+                            if (store.getBoundCampaign()) sheet?.openTab('codex', 'peek');
+                            else syncUi();
+                        },
                         onComplete: (_created, openPersona) => {
                             activeWizard = openPersona ? 'persona' : null;
                             sheet?.openTab(openPersona ? 'character' : 'codex', openPersona ? 'expanded' : 'peek');
@@ -258,6 +264,7 @@ export function initAdventureMode(options = {}) {
             store,
             onToast: showToast,
             onOpenSaves: () => { activeWizard = null; sheet?.openTab('codex', 'peek'); },
+            onOpenWorldWizard: () => openWizard('world'),
         });
         if (!campaign && activeWizard !== 'world') {
             unmountUiShell();

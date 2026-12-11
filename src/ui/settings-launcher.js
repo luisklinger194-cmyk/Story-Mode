@@ -9,9 +9,10 @@
  * @param {Object} deps
  * @param {ReturnType<import('../state/store.js').createCampaignStore>} deps.store
  * @param {() => void} deps.onOpenSaves
+ * @param {() => void} [deps.onOpenWorldWizard]
  * @param {(toast: Record<string, any>) => void} [deps.onToast]
  */
-export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves, onToast }) {
+export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves, onOpenWorldWizard, onToast }) {
     if (!settingsRoot) return;
     let card = settingsRoot.querySelector('.stam-settings-launcher');
     if (!card) {
@@ -51,6 +52,16 @@ export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves, onToa
             }
         });
         btnRow.append(startBtn);
+
+        if (onOpenWorldWizard) {
+            const worldBtn = document.createElement('button');
+            worldBtn.type = 'button';
+            worldBtn.className = 'stam-btn';
+            worldBtn.textContent = 'Build a World';
+            worldBtn.title = 'Create a campaign with the World Builder and bind it to this chat';
+            worldBtn.addEventListener('click', onOpenWorldWizard);
+            btnRow.append(worldBtn);
+        }
 
         for (const c of store.listCampaigns().slice(0, 3)) {
             const conflictChat = store.getConflictingChatId?.(c.campaignId);

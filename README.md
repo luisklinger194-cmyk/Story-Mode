@@ -27,7 +27,7 @@ The extension does nothing in a chat until a campaign is bound to it: no HUD, no
 
 1. Open a chat with the character you want as Game Master.
 2. In the extension card, tap "Start New Adventure". This creates a small default campaign (one city, one law, a scout named Kael) and binds it to the chat. The card also lists your three most recent campaigns to bind instead. If one of them is already bound to another chat, its button reads "Fork", which copies the campaign so the two chats never share state.
-3. To build your own world, open the Codex tab, then "Saves & Setup", then the World Builder. It has five steps: genre and seed, power system, polities and laws, starting map, and cast and starting hook. You can fill each step by hand or press "AI Reroll" to have the model draft it. You also choose the progression system and the play mode here. Finishing the wizard creates a new campaign and binds it to the current chat.
+3. To build your own world instead, tap "Build a World" in the extension card, or later open the Codex tab, then "Saves & Setup", then the World Builder. It has five steps: genre and seed, power system, polities and laws, starting map, and cast and starting hook. You can fill each step by hand or press "AI Reroll" to have the model draft it. You also choose the progression system and the play mode here. Finishing the wizard creates a new campaign and binds it to the current chat.
 4. The Persona Creator sets up your character in one of three ways: manual entry, fully generated, or generated from a short description you write.
 5. Send your first message.
 
@@ -39,7 +39,7 @@ The screen gets three additions. A slim HUD at the top shows your location and i
 
 In TTRPG mode the strip offers a check roller with difficulty presets (Easy 10, Moderate 13, Hard 16, plus a narrative fail, partial, full outcome in the Simple Level system), advantage and disadvantage. A roll is queued and sent with your next message as a fixed result the narrator is told to honour. In CYOA mode the narrator ends each reply with options inside `<choices>` tags. They appear as chips; tapping one puts it in the message box. A setting hides the raw `<choices>` block in the chat.
 
-Under each narrator reply, an event chip lists what changed that turn (damage, gold, items, skill progress, NPC attitudes) and has an Undo button.
+Under each narrator reply, an event chip lists what changed that turn (damage, gold, items, skill progress, NPC attitudes) and has an Undo button. If you edit a narrator reply, the extension takes back what it read from the old text and reads the new text again.
 
 The tabs:
 
@@ -67,17 +67,17 @@ For a bound chat the extension rewrites SillyTavern's Chat Completion prompt int
 
 Because tiers 0 and 1 stay identical between flushes, providers that cache prompt prefixes (including local KV caches) can reuse them. With Claude, directly or through OpenRouter, the extension also adds explicit cache breakpoints.
 
-Normal, swipe, regenerate and Continue generations are rewritten. Quiet generations from other extensions and Impersonate are left alone. System messages that SillyTavern built (character card, World Info, Author's Note, other extensions' prompts) are carried into Tier 3, but only the first six blocks of up to 1,200 characters each, so large lorebooks get cut.
+Normal, swipe, regenerate and Continue generations are rewritten. Quiet generations from other extensions and Impersonate are left alone. System messages that SillyTavern built (character card, World Info, Author's Note, other extensions' prompts) are carried into Tier 3, up to a budget of 12,000 characters by default. If they are longer, the rest is cut and a warning appears once per chat; the "Lore budget" setting raises the limit.
 
 ## State tracking and epoch flushes
 
-After each narrator reply, a second, background request (the sidecar) reads the exchange and returns a JSON list of changes: HP, energy and money, items gained or used, skill progress, NPC attitude and status, bounties, conflict progress and time passed. The extension validates this JSON before applying it. If the call fails or times out, the chat is not affected and a notice offers Retry. You can switch the sidecar off; the turn counter and rolls keep working, but nothing else updates by itself.
+After each narrator reply, a second, background request (the sidecar) reads the exchange and returns a JSON list of changes: HP, energy and money, items gained or used, skill progress, NPC attitude and status, bounties, conflict progress and time passed. On Chat Completion backends the request carries a JSON schema so the model answers in the right shape; if the backend cannot use the schema, the extension asks again without it. The extension validates the JSON before applying it. If the call fails or times out, the chat is not affected and a notice offers Retry. You can switch the sidecar off; the turn counter and rolls keep working, but nothing else updates by itself.
 
 Every so often the extension runs an epoch flush. It summarises older turns into the chronicle (keeping the last six verbatim), folds recent NPC changes into their memory books, applies the results of finished faction conflicts, rebuilds Tier 1 and saves a checkpoint. A flush happens after 12 turns, when you travel to another map location, when a conflict clock ticks over or completes, and when you tap "Compact & Checkpoint" in the Chronicle tab.
 
 ## Settings
 
-The first six settings are in Codex, Chronicle, under "Multi-Profile Routing & Engine". The rest have no controls yet and can only be changed in SillyTavern's `settings.json`, under `extension_settings.st_adventure_mode.settings`.
+All settings are in Codex, Chronicle, under "Multi-Profile Routing & Engine". Numbers outside the allowed range are pulled back to the nearest limit.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -91,6 +91,7 @@ The first six settings are in Codex, Chronicle, under "Multi-Profile Routing & E
 | `epochTurnLimit` | `12` | Turns between automatic flushes |
 | `slidingWindowTurns` | `6` | Recent turns kept verbatim at a flush |
 | `maxCheckpoints` | `25` | Checkpoints kept per campaign (5 to 50) |
+| `preservedContextMaxChars` | `12000` | Lore budget: characters of World Info and other SillyTavern prompts carried into Tier 3 (0 to 60,000) |
 | `sidecarTimeoutMs` | `15000` | Sidecar timeout |
 | `compactorTimeoutMs` | `25000` | Compactor timeout |
 | `generatorTimeoutMs` | `45000` | World Builder and Persona Creator timeout |
@@ -98,11 +99,11 @@ The first six settings are in Codex, Chronicle, under "Multi-Profile Routing & E
 
 ## Saves, checkpoints and data
 
-Campaigns, including their checkpoints, are stored in SillyTavern's extension settings, which means in `settings.json`. Long campaigns with many checkpoints make that file larger. The link between a chat and its campaign is stored in the chat's metadata. A campaign belongs to one chat at a time: binding one that is already in use elsewhere offers a fork instead.
+Campaigns, including their checkpoints, are stored in SillyTavern's extension settings, which means in `settings.json`. Checkpoints share every part of the world and every NPC book that did not change between them, so a campaign with 12 NPCs and 25 checkpoints takes about 110 KB instead of 520 KB. The link between a chat and its campaign is stored in the chat's metadata. A campaign belongs to one chat at a time: binding one that is already in use elsewhere offers a fork instead.
 
 In Codex, "Saves & Setup" you can switch campaigns, save a checkpoint, preview what a rewind would change, rewind, fork a checkpoint into a new campaign, and export or import a campaign as JSON. Imported files are validated field by field, and the stored prompt text is rebuilt from the validated data rather than trusted. Portrait and map images are only loaded from SillyTavern's own server or from inline data, never from outside addresses.
 
-The undo history behind the event chips is kept in memory only. After a page reload the chips are gone, but the campaign state is not affected.
+Event chips and the changes behind them are saved in the chat's metadata, so they come back after a page reload. Undo after a reload reverses the recorded changes but does not turn back the clock, because the full pre-turn snapshot is only kept in memory.
 
 ## Development
 
@@ -124,3 +125,7 @@ Layout:
 - `src/ui/`: HUD, action strip, bottom sheet, tabs and wizards.
 
 `SPEC.md` describes the data model and the planned phases. `AGENTS.md` lists the rules the code has to keep, such as the prompt-cache invariants and the 44 px minimum touch target.
+
+## License
+
+GNU Affero General Public License v3.0, the same license as SillyTavern. See `LICENSE`.

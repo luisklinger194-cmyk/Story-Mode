@@ -1,5 +1,7 @@
 # Code review: Story / Adventure Mode extension
 
+Status: this review describes the code at commit `f3ad31f`. Commit `cdeee37` addressed its findings, so line numbers and descriptions below no longer match the current code. Keep it as a record, not as a list of open bugs.
+
 Reviewed on 2026-12-11 at commit `f3ad31f` (branch `claude/zealous-hypatia-i6tsnt`, Phase 4). I read every file under `src/`, plus `index.js`, `style.css`, `manifest.json` and the tests. The existing suite passes (34 tests in 10 files). Each bug below marked "Reproduced" was confirmed with a small Node script against the real modules. I also rendered `tests/mobile-harness.html` in Chromium at 390x844 and measured every visible control on all four tabs.
 
 Some findings depend on how SillyTavern itself behaves (which events fire when, and with which arguments). I could not run a live SillyTavern instance, so those are flagged in the text and collected again in "Open questions about SillyTavern behaviour" at the end.
