@@ -46,6 +46,8 @@ export function createTurnController({
     const flushInProgress = new Set();
     /** @type {Map<string, Promise<any>>} */
     const campaignQueues = new Map();
+    /** Chats already warned that lore was cut, so the toast does not repeat every turn. */
+    const truncationWarnedChats = new Set();
 
     /** Serializes state-mutating async operations per campaign (B3, B5). */
     function enqueue(campaignId, task) {
@@ -225,11 +227,25 @@ export function createTurnController({
             eventData,
             genType: activeGenerationType || 'normal',
             showToast,
+            onContextTruncated({ totalChars, keptChars }) {
+                const chatId = String(bridge.getCurrentChatId() ?? '');
+                if (truncationWarnedChats.has(chatId)) return;
+                truncationWarnedChats.add(chatId);
+                showToast({
+                    message: `World Info and other prompts were cut to ${keptChars} of ${totalChars} characters. Raise "Lore budget" in Codex settings to keep more.`,
+                    tone: 'warn',
+                });
+            },
         });
         if (consumed) lastRollSummaryForNextMsg = consumed;
     }
 
-    async function handleMessageReceived(messageIndex, eventType) {
+    /**
+     * @param {number} messageIndex
+     * @param {string} [eventType]
+     * @param {{ isEdit?: boolean, rollSummary?: string | null, countAsNewTurn?: boolean }} [opts]
+     */
+    async function handleMessageReceived(messageIndex, eventType, opts = {}) {
         const campaign = store.getBoundCampaign();
         if (!campaign) return;
         const chat = bridge.getChatMessages();
@@ -243,17 +259,19 @@ export function createTurnController({
         const textHash = fingerprintText(fullText);
         store.setLatestChoices(parseCyoaChoices(fullText).choices);
 
-        const rollSummary = lastRollSummaryForNextMsg;
-        lastRollSummaryForNextMsg = null;
+        const isEdit = Boolean(opts.isEdit);
+        const rollSummary = isEdit ? (opts.rollSummary ?? null) : lastRollSummaryForNextMsg;
+        if (!isEdit) lastRollSummaryForNextMsg = null;
 
-        const genType = typeof eventType === 'string' && eventType ? eventType : activeGenerationType;
-        activeGenerationType = 'normal';
+        const genType = isEdit ? 'edit' : (typeof eventType === 'string' && eventType ? eventType : activeGenerationType);
+        if (!isEdit) activeGenerationType = 'normal';
 
         // B4: Send ONLY newly appended text on Continue so earlier deltas are never double-applied
         const existingSwipe = store.getUndoRecord(campaign.campaignId, resolvedIndex)?.swipes?.get(swipeId) ?? null;
         const isContinue =
-            genType === 'continue' ||
-            (Boolean(existingSwipe?.applied) && existingSwipe.textLength > 0 && fullText.length > existingSwipe.textLength);
+            !isEdit &&
+            (genType === 'continue' ||
+                (Boolean(existingSwipe?.applied) && existingSwipe.textLength > 0 && fullText.length > existingSwipe.textLength));
         const assistantDeltaText =
             isContinue && existingSwipe?.textLength > 0 ? fullText.slice(existingSwipe.textLength).trim() : fullText;
         if (isContinue && !assistantDeltaText) return;
@@ -261,6 +279,7 @@ export function createTurnController({
         // B8: Increment turn counter & trigger Epoch Flush even when sidecar is disabled
         const settings = store.getSettings();
         if (!settings.sidecarEnabled) {
+            if (isEdit) return;
             let needsFlush = null;
             await enqueue(campaign.campaignId, () => {
                 const latest = store.getCampaign(campaign.campaignId);
@@ -298,7 +317,7 @@ export function createTurnController({
             messageIndex: resolvedIndex,
             recentTurns,
             rollSummary,
-            isContinueExtension: isContinue,
+            isContinueExtension: isContinue || (isEdit && !opts.countAsNewTurn),
             expected: {
                 chatId: bridge.getCurrentChatId(),
                 campaignId: campaign.campaignId,
@@ -309,6 +328,36 @@ export function createTurnController({
                 textLength: fullText.length,
             },
         });
+    }
+
+    /**
+     * Re-reads a narrator reply after the user edits it: reverts the delta taken from the old text and
+     * runs the sidecar on the new text. Edits that leave the text unchanged are ignored.
+     * @param {number} messageIndex
+     */
+    async function handleMessageEdited(messageIndex) {
+        const campaign = store.getBoundCampaign();
+        if (!campaign || typeof messageIndex !== 'number') return;
+        const msg = bridge.getChatMessages()[messageIndex];
+        if (!msg || msg.is_user || msg.is_system) return;
+        const text = String(msg.mes ?? msg.content ?? '');
+        const rec = store.getUndoRecord(campaign.campaignId, messageIndex);
+        const swipe = rec?.swipes?.get(getMessageSwipeId(msg)) ?? null;
+        if (swipe && swipe.textHash === fingerprintText(text)) return;
+
+        const rollSummary = swipe?.chipSummary?.rollSummary ?? null;
+        let countAsNewTurn = false;
+        if (swipe?.applied && !swipe.chipSummary?.reverted) {
+            // A full-snapshot revert also rolled back the turn counter, so the re-run must count again.
+            await enqueue(campaign.campaignId, () => {
+                countAsNewTurn = store.revertMessageDelta(campaign.campaignId, messageIndex) === 'full';
+            });
+        }
+        await handleMessageReceived(messageIndex, 'edit', { isEdit: true, rollSummary, countAsNewTurn });
+    }
+
+    function handleMessageUpdated(messageIndex) {
+        handleMessageRendered(messageIndex);
     }
 
     function handleMessageSwiped(messageIndex) {
@@ -350,6 +399,8 @@ export function createTurnController({
         bridge.on(ST_EVENTS.MESSAGE_RECEIVED, handleMessageReceived),
         bridge.on(ST_EVENTS.MESSAGE_DELETED, (arg) => store.handleMessageDeletedOrSwiped(arg)),
         bridge.on(ST_EVENTS.MESSAGE_SWIPED, handleMessageSwiped),
+        bridge.on(ST_EVENTS.MESSAGE_EDITED, handleMessageEdited),
+        bridge.on(ST_EVENTS.MESSAGE_UPDATED, handleMessageUpdated),
         bridge.on(ST_EVENTS.CHARACTER_MESSAGE_RENDERED, handleMessageRendered),
     ];
 
@@ -364,6 +415,7 @@ export function createTurnController({
         handleChatCompletionPromptReady,
         handleMessageReceived,
         handleMessageSwiped,
+        handleMessageEdited,
         handleChatChanged,
         destroy() {
             for (const unsub of unsubs) unsub();

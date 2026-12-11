@@ -113,8 +113,16 @@ export function createMockSTAdapter(options = {}) {
         async saveMetadata() {
             state.saveMetadataCount += 1;
         },
+        saveMetadataDebounced() {
+            state.saveMetadataCount += 1;
+        },
         getCurrentChatId() {
             return currentChatId;
+        },
+        /** Tests set `adapter.groupMembers` to simulate a group chat. */
+        groupMembers: [],
+        getGroupMembers() {
+            return this.groupMembers;
         },
         getChatMessages() {
             return currentChatId ? ensureChat(currentChatId).messages : [];

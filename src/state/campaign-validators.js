@@ -6,7 +6,9 @@
 import { createNpcMemoryBook } from '../engine/memory-books.js';
 import { powerScalingStrategy } from '../engine/progression/power-scaling.js';
 import { statSkillStrategy } from '../engine/progression/stat-skill.js';
+import { resolveSnapshotWithPool } from './checkpoint-pool.js';
 import { isSafeIdentifier, SEASONS } from './constants.js';
+import { validatePlayerFeatures, validateRollLog, validateWorldFeatures } from './feature-validators.js';
 import {
     clampNumber,
     cleanString,
@@ -87,6 +89,7 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
         }
     }
 
+    const map = validateWorldMap(world.map);
     const rawOrigin = cleanString(player.originPolityId, '', 80);
     const rawSeason = cleanString(cal.season, 'Autumn', 40);
 
@@ -108,7 +111,8 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
             polities: validatePolities(world.polities),
             diplomacy: validateDiplomacy(world.diplomacy),
             conflicts: validateConflicts(world.conflicts),
-            map: validateWorldMap(world.map),
+            map,
+            ...validateWorldFeatures(world, map.nodes),
         },
         player: {
             name: cleanString(player.name, 'Wanderer', 80) || 'Wanderer',
@@ -129,6 +133,7 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
                 items,
             },
             bounties,
+            ...validatePlayerFeatures(player, npcs),
         },
         npcs,
     };
@@ -224,7 +229,14 @@ export function validateCampaignState(raw) {
     const mem = isPlainObject(clean.memory) ? clean.memory : {};
     const meta = isPlainObject(clean.meta) ? clean.meta : {};
     const core = validateCampaignCoreSlice(clean, progressionMode);
-    const checkpoints = validateCheckpoints(clean.checkpoints, progressionMode);
+    // Checkpoints are validated in full form; the store compacts them into a pool again afterwards.
+    const pool = isPlainObject(clean.checkpointPool) ? clean.checkpointPool : {};
+    const resolvedCheckpoints = Array.isArray(clean.checkpoints)
+        ? clean.checkpoints.map((cp) =>
+              isPlainObject(cp) ? { ...cp, snapshot: resolveSnapshotWithPool(pool, cp.snapshot) } : cp,
+          )
+        : [];
+    const checkpoints = validateCheckpoints(resolvedCheckpoints, progressionMode);
 
     const rawActiveCp = cleanString(mem.activeCheckpointId, '', 100);
     const maxCpSeq = checkpoints.reduce((acc, cp) => {
@@ -258,6 +270,7 @@ export function validateCampaignState(raw) {
                 cachedTier0: typeof mem.cachedTier0 === 'string' ? mem.cachedTier0 : '',
                 cachedTier1: typeof mem.cachedTier1 === 'string' ? mem.cachedTier1 : '',
                 volatileDeltas: validateVolatileDeltas(mem.volatileDeltas),
+                rollLog: validateRollLog(mem.rollLog),
                 activeCheckpointId: isSafeIdentifier(rawActiveCp) ? rawActiveCp : null,
                 branchName: cleanString(mem.branchName, 'main', 80) || 'main',
                 nextCheckpointSeq: Math.floor(

@@ -9,9 +9,10 @@ import { getEncumbrance } from '../engine/inventory.js';
 import { computeRelationshipBand } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { compareCodePoint } from '../state/constants.js';
+import { buildFeatureTier3Lines } from './feature-tier3.js';
 import {
     canonicalSerialize,
-    extractPreservedSystemContext,
+    collectPreservedSystemContext,
     fingerprintText,
     formatMessageContent,
     getActiveJurisdiction,
@@ -219,6 +220,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
         `inventory_load: ${enc.mode === 'weight' ? `${enc.usedWeight}/${enc.maxWeight} wt` : `${enc.usedSlots}/${enc.maxSlots} slots`}${enc.overencumbered ? ' [OVERENCUMBERED]' : ''}`,
         `equipped: ${equipped.length ? equipped.join(', ') : 'None'}`,
         `carried: ${carried.length ? carried.join(', ') : 'Empty'}`,
+        ...buildFeatureTier3Lines(campaign),
     ];
 
     if (presentStandings.length > 0) lines.push(`npc_standings: ${presentStandings.join(' | ')}`);
@@ -256,7 +258,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
  * @param {Record<string, any>} campaign
  * @param {Array<{ role: string, content: any, name?: string }>} [nativeMessages]
  * @param {{ pendingRoll?: Record<string, any> | null, extraNotes?: string[] }} [turnContext]
- * @param {{ cacheControlMode?: 'none' | 'anthropic', enableMovingBreakpoint?: boolean, fullChatMessages?: Array<Record<string, any>> | null, generationType?: string, preserveNativeSystem?: boolean }} [options]
+ * @param {{ cacheControlMode?: 'none' | 'anthropic', enableMovingBreakpoint?: boolean, fullChatMessages?: Array<Record<string, any>> | null, generationType?: string, preserveNativeSystem?: boolean, preservedContextMaxChars?: number }} [options]
  */
 export function assemblePromptStack(campaign, nativeMessages = [], turnContext = {}, options = {}) {
     const useAnthropicCache = options.cacheControlMode === 'anthropic';
@@ -272,11 +274,13 @@ export function assemblePromptStack(campaign, nativeMessages = [], turnContext =
             ? campaign.memory.cachedTier1
             : buildTier1Prompt(campaign);
 
-    const preservedSystemContext =
-        options.preserveNativeSystem !== false ? extractPreservedSystemContext(nativeMessages) : [];
+    const preserved =
+        options.preserveNativeSystem !== false
+            ? collectPreservedSystemContext(nativeMessages, options.preservedContextMaxChars)
+            : { blocks: [], truncated: false, totalChars: 0, keptChars: 0 };
     const tier3Text = buildTier3EphemeralBlock(campaign, {
         ...turnContext,
-        preservedSystemContext,
+        preservedSystemContext: preserved.blocks,
     });
 
     const lastFlushed = Number(campaign?.memory?.lastFlushedMessageIndex ?? -1);
@@ -322,6 +326,11 @@ export function assemblePromptStack(campaign, nativeMessages = [], turnContext =
             tier1Chars: tier1Text.length,
             tier2Count: priorTurns.length,
             tier3Chars: tier3Text.length,
+        },
+        preservedContext: {
+            truncated: preserved.truncated,
+            totalChars: preserved.totalChars,
+            keptChars: preserved.keptChars,
         },
     };
 }

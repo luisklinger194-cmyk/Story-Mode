@@ -4,6 +4,7 @@
  * with an inline deterministic Check Roller.
  */
 
+import { resolvePlayerCheck } from '../engine/conditions.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 
 /**
@@ -290,7 +291,8 @@ export function createActionStripController({
             rollBtn.addEventListener('click', () => {
                 if (!currentCampaign) return;
                 const strategy = getProgressionStrategy(currentCampaign.progressionMode);
-                const resolved = strategy.resolveCheck(
+                const resolved = resolvePlayerCheck(
+                    strategy,
                     currentCampaign.player,
                     {
                         label: rollerLabel.trim() || 'Action Check',

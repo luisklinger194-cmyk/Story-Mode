@@ -6,13 +6,15 @@
 import { computeCacheTelemetry } from '../../prompt/telemetry.js';
 import { createCharactersSubTabRenderer } from './codex-characters.js';
 import { createCheckpointsUiRenderer } from './codex-checkpoints.js';
+import { renderQuestsSubTab } from './codex-quests.js';
 import { renderSavesSubTab } from './codex-saves.js';
+import { renderSettingsCard } from './codex-settings.js';
 
 /**
- * Creates a stateful Codex Tab renderer with Characters, Chronicle, and Saves sub-tabs.
+ * Creates a stateful Codex Tab renderer with Characters, Quests, Chronicle, and Saves sub-tabs.
  */
 export function createCodexTabRenderer() {
-    let subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ ('characters');
+    let subTab = /** @type {'characters' | 'quests' | 'chronicle' | 'saves'} */ ('characters');
     /** @type {string | null} */
     let confirmDeleteId = null;
     const renderCharacters = createCharactersSubTabRenderer();
@@ -28,6 +30,7 @@ export function createCodexTabRenderer() {
         switcher.className = 'stam-filter-bar';
         for (const entry of [
             { id: 'characters', label: 'Characters' },
+            { id: 'quests', label: 'Quests' },
             { id: 'chronicle', label: 'Chronicle' },
             { id: 'saves', label: 'Saves & Setup' },
         ]) {
@@ -36,7 +39,7 @@ export function createCodexTabRenderer() {
             btn.className = `stam-filter-btn${subTab === entry.id ? ' stam-btn-active' : ''}`;
             btn.textContent = entry.label;
             btn.addEventListener('click', () => {
-                subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ (entry.id);
+                subTab = /** @type {'characters' | 'quests' | 'chronicle' | 'saves'} */ (entry.id);
                 confirmDeleteId = null;
                 rerender();
             });
@@ -52,6 +55,10 @@ export function createCodexTabRenderer() {
                 onGeneratePortrait: deps.onGeneratePortrait,
                 onRerender: rerender,
             });
+            return;
+        }
+        if (subTab === 'quests') {
+            renderQuestsSubTab(container, { campaign, store, onToast });
             return;
         }
         if (subTab === 'chronicle') {
@@ -185,85 +192,5 @@ function renderChronicleSubTab(container, deps) {
     }
     container.append(timeline);
 
-    // 3. Multi-Profile Routing & Cache Engine Controls
-    const cfgCard = document.createElement('section');
-    cfgCard.className = 'stam-card';
-    const cfgTitle = document.createElement('h3');
-    cfgTitle.className = 'stam-card-title';
-    cfgTitle.textContent = 'Multi-Profile Routing & Engine';
-    cfgCard.append(cfgTitle);
-
-    const profileSpecs = [
-        { key: 'sidecarConnectionProfile', label: 'Sidecar Delta Profile' },
-        { key: 'compactorConnectionProfile', label: 'Epoch Compactor Profile' },
-        { key: 'generatorConnectionProfile', label: 'World / Persona Generator Profile' },
-    ];
-    for (const spec of profileSpecs) {
-        const field = document.createElement('label');
-        field.className = 'stam-field';
-        const lbl = document.createElement('span');
-        lbl.className = 'stam-muted';
-        lbl.textContent = spec.label;
-        const sel = document.createElement('select');
-        sel.className = 'stam-select';
-        const defOpt = document.createElement('option');
-        defOpt.value = '';
-        defOpt.textContent = 'Use Active SillyTavern Profile';
-        defOpt.selected = !settings[spec.key];
-        sel.append(defOpt);
-        for (const prof of connectionProfiles) {
-            const o = document.createElement('option');
-            o.value = prof.id;
-            o.textContent = prof.name;
-            o.selected = settings[spec.key] === prof.id;
-            sel.append(o);
-        }
-        sel.addEventListener('change', () => {
-            store.updateSettings({ [spec.key]: sel.value });
-            onToast({ message: `${spec.label} updated`, tone: 'info' });
-        });
-        field.append(lbl, sel);
-        cfgCard.append(field);
-    }
-
-    const modeSelect = document.createElement('select');
-    modeSelect.className = 'stam-select';
-    for (const opt of [
-        { v: 'auto', l: 'Cache Breakpoints: Auto-detect' },
-        { v: 'anthropic', l: 'Cache Breakpoints: Anthropic Explicit' },
-        { v: 'none', l: 'Cache Breakpoints: Plain Prefix Only' },
-    ]) {
-        const o = document.createElement('option');
-        o.value = opt.v;
-        o.textContent = opt.l;
-        o.selected = settings.cacheControlMode === opt.v;
-        modeSelect.append(o);
-    }
-    modeSelect.addEventListener('change', () => {
-        store.updateSettings({ cacheControlMode: modeSelect.value });
-        onToast({ message: `Cache mode set to ${modeSelect.value}`, tone: 'info' });
-    });
-
-    const sidecarBtn = document.createElement('button');
-    sidecarBtn.type = 'button';
-    sidecarBtn.className = `stam-btn${settings.sidecarEnabled ? ' stam-btn-active' : ''}`;
-    sidecarBtn.textContent = settings.sidecarEnabled
-        ? 'Async Sidecar Extraction: ON'
-        : 'Async Sidecar Extraction: OFF';
-    sidecarBtn.addEventListener('click', () => {
-        store.updateSettings({ sidecarEnabled: !settings.sidecarEnabled });
-    });
-
-    const stripBtn = document.createElement('button');
-    stripBtn.type = 'button';
-    stripBtn.className = `stam-btn${settings.stripChoicesFromDisplay ? ' stam-btn-active' : ''}`;
-    stripBtn.textContent = settings.stripChoicesFromDisplay
-        ? 'Hide <choices> in Chat: ON'
-        : 'Hide <choices> in Chat: OFF';
-    stripBtn.addEventListener('click', () => {
-        store.updateSettings({ stripChoicesFromDisplay: !settings.stripChoicesFromDisplay });
-    });
-
-    cfgCard.append(modeSelect, sidecarBtn, stripBtn);
-    container.append(cfgCard);
+    renderSettingsCard(container, { store, connectionProfiles, onToast });
 }

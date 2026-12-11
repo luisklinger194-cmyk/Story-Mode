@@ -11,6 +11,7 @@ import { createSTBridge, EXTENSION_KEY, PROMPT_TYPES, ST_EVENTS } from './src/st
 import { createCampaignStore } from './src/state/store.js';
 import { createActionStripController } from './src/ui/action-strip.js';
 import { createBottomSheetController } from './src/ui/bottom-sheet.js';
+import { stageSummary } from './src/ui/dom.js';
 import { createHudController, renderEventChip } from './src/ui/hud.js';
 import { renderSettingsLauncher } from './src/ui/settings-launcher.js';
 import { createBagTabRenderer } from './src/ui/tabs/bag-tab.js';
@@ -23,6 +24,7 @@ import { mountWorldWizard } from './src/ui/wizards/world-wizard.js';
 export function initAdventureMode(options = {}) {
     const bridge = options.bridge ?? createSTBridge();
     const store = createCampaignStore(bridge);
+    store.hydrateUndoFromChat();
     const telemetryMonitor = createTelemetryMonitor();
     const mountParent =
         options.mountContainer ?? (typeof document !== 'undefined' ? document.body : null);
@@ -136,7 +138,12 @@ export function initAdventureMode(options = {}) {
                         store,
                         bridge,
                         onToast: showToast,
-                        onCancel: () => { activeWizard = null; sheet?.openTab('codex', 'peek'); },
+                        onCancel: () => {
+                            activeWizard = null;
+                            // Opened from the extension card on an unbound chat: close the shell again.
+                            if (store.getBoundCampaign()) sheet?.openTab('codex', 'peek');
+                            else syncUi();
+                        },
                         onComplete: (_created, openPersona) => {
                             activeWizard = openPersona ? 'persona' : null;
                             sheet?.openTab(openPersona ? 'character' : 'codex', openPersona ? 'expanded' : 'peek');
@@ -166,6 +173,8 @@ export function initAdventureMode(options = {}) {
                         onToast: showToast,
                         onStageRoll: (roll) => store.setPendingRoll(roll),
                         onOpenPersonaWizard: () => openWizard('persona'),
+                        onRest: (kind) => actions.handleRest(campaign.campaignId, kind),
+                        groupMembers: bridge.getGroupMembers?.() ?? [],
                     });
                 } else if (tabId === 'bag') {
                     renderBagTab(contentEl, {
@@ -173,10 +182,13 @@ export function initAdventureMode(options = {}) {
                         store,
                         onReferenceInChat: (text) => bridge.setChatInput(text, false),
                         onToast: showToast,
+                        onTrade: (summary) => stageSummary(store, (roll) => store.setPendingRoll(roll), summary),
                     });
                 } else if (tabId === 'world') {
                     renderWorldTab(contentEl, {
                         campaign,
+                        store,
+                        onToast: showToast,
                         onTravel: (nodeId) => void actions.handleTravelToNode(campaign.campaignId, nodeId),
                         onTickConflict: (cId) => void actions.handleTickConflict(campaign.campaignId, cId),
                         onAdvanceDays: (days) => void actions.handleAdvanceDays(campaign.campaignId, days),
@@ -258,6 +270,7 @@ export function initAdventureMode(options = {}) {
             store,
             onToast: showToast,
             onOpenSaves: () => { activeWizard = null; sheet?.openTab('codex', 'peek'); },
+            onOpenWorldWizard: () => openWizard('world'),
         });
         if (!campaign && activeWizard !== 'world') {
             unmountUiShell();

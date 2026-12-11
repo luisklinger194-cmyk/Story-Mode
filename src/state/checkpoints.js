@@ -4,6 +4,7 @@
  */
 
 import { buildTier1Prompt } from '../prompt/assembler.js';
+import { compactCheckpoints, resolveCheckpointSnapshot } from './checkpoint-pool.js';
 import { generateCampaignId } from './migrations.js';
 import { validateCampaignCoreSlice } from './validators.js';
 
@@ -89,6 +90,7 @@ export function createCheckpoint(campaign, options = {}) {
     next.memory.activeCheckpointId = checkpointId;
     next.memory.branchName = branchName;
     next.memory.nextCheckpointSeq = seq + 1;
+    compactCheckpoints(next);
 
     return { updatedCampaign: next, checkpoint };
 }
@@ -99,7 +101,7 @@ export function createCheckpoint(campaign, options = {}) {
  * @param {Record<string, any>} checkpoint
  */
 export function computeCheckpointDiff(currentCampaign, checkpoint) {
-    const snap = checkpoint?.snapshot ?? {};
+    const snap = checkpoint?.snapshot ? resolveCheckpointSnapshot(currentCampaign, checkpoint) : {};
     const curCal = currentCampaign?.calendar ?? { day: 1 };
     const tgtCal = snap.calendar ?? { day: checkpoint?.day ?? 1 };
     const curRes = currentCampaign?.player?.resources ?? { hp: 0, energy: 0, currency: 0 };
@@ -244,7 +246,7 @@ export function rewindToCheckpoint(campaign, checkpointId) {
     }
 
     const next = structuredClone(campaign);
-    const snap = target.snapshot;
+    const snap = resolveCheckpointSnapshot(campaign, target);
     const validatedCore = validateCampaignCoreSlice(snap, campaign?.progressionMode ?? 'simple_level');
 
     next.calendar = validatedCore.calendar;

@@ -10,6 +10,8 @@ import { clampRelationshipScore } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { isSafeIdentifier, normalizeNpcStatus, SEASONS } from '../state/constants.js';
 import { extractJsonPayload, validateSidecarDelta } from '../state/validators.js';
+import { applyFeatureDeltas } from './feature-deltas.js';
+import { buildFeatureSnapshot, FEATURE_SCHEMA_LINES, FEATURE_SCHEMA_PROPERTIES } from './feature-tier3.js';
 
 export const SIDECAR_SYSTEM_PROMPT = [
     'You are a strict RPG state-delta extractor.',
@@ -21,10 +23,41 @@ export const SIDECAR_SYSTEM_PROMPT = [
     '  "progressionOps": { "milestone": boolean, "reason": string, "addTrait": string, "skillTicks": [{ "skillId": string, "name": string, "ticks": number }] },',
     '  "npcDeltas": [{ "npcId": string, "name": string, "role": string, "trustDelta": number, "fearDelta": number, "affinityDelta": number, "addedFact": string, "newStatus": "alive|injured|missing|imprisoned|dead|unknown", "summary": string }],',
     '  "lawAndConflictOps": { "bountyDeltas": { "polityId": number }, "clockTicks": [{ "conflictId": string, "delta": number, "reason": string }] },',
+    ...FEATURE_SCHEMA_LINES,
     '  "timeElapsedHours": number,',
     '  "summary": string',
     '}',
+    'Always include "summary" (one short sentence), even when nothing else changed.',
+    'Use encounterOps only when a fight starts, someone joins, flees or surrenders, or it ends; never report combat damage, the game rolls it.',
+    'Refer to existing quests, effects and companions by the names in CurrentState.',
 ].join('\n');
+
+const NUMBER = { type: 'number' };
+const STRING = { type: 'string' };
+
+/**
+ * JSON schema sent as a structured-output hint on Chat Completion backends. Loose on purpose
+ * (no strict mode): the real gatekeeper is `validateSidecarDelta`.
+ */
+export const SIDECAR_JSON_SCHEMA = Object.freeze({
+    name: 'adventure_state_delta',
+    description: 'Mechanical state changes caused by the latest story exchange.',
+    strict: false,
+    value: {
+        type: 'object',
+        properties: {
+            resourceDeltas: { type: 'object', properties: { hp: NUMBER, energy: NUMBER, currency: NUMBER } },
+            inventoryOps: { type: 'array', items: { type: 'object' } },
+            progressionOps: { type: 'object' },
+            npcDeltas: { type: 'array', items: { type: 'object' } },
+            lawAndConflictOps: { type: 'object' },
+            ...FEATURE_SCHEMA_PROPERTIES,
+            timeElapsedHours: NUMBER,
+            summary: STRING,
+        },
+        required: ['summary'],
+    },
+});
 
 /**
  * Builds a compact sidecar extraction prompt from current state and last 1-2 turns.
@@ -50,6 +83,7 @@ export function buildSidecarPrompt(campaign, recentTurns = []) {
         knownNpcs: npcs,
         playerName: campaign?.player?.name,
         resources: res,
+        ...buildFeatureSnapshot(campaign),
     };
 
     const transcript = recentTurns
@@ -103,17 +137,23 @@ export async function extractTurnDelta({
                 reject(new Error(`Sidecar timed out after ${timeoutMs}ms.`));
             }, Math.max(50, timeoutMs));
         });
+        const callModel = (withSchema) =>
+            Promise.race([
+                generateRaw({
+                    prompt,
+                    systemPrompt: SIDECAR_SYSTEM_PROMPT,
+                    connectionProfile: connectionProfile || undefined,
+                    maxTokens,
+                    signal: controller?.signal,
+                    ...(withSchema ? { jsonSchema: SIDECAR_JSON_SCHEMA } : {}),
+                }),
+                timeoutPromise,
+            ]);
 
-        const rawText = await Promise.race([
-            generateRaw({
-                prompt,
-                systemPrompt: SIDECAR_SYSTEM_PROMPT,
-                connectionProfile: connectionProfile || undefined,
-                maxTokens,
-                signal: controller?.signal,
-            }),
-            timeoutPromise,
-        ]);
+        let rawText = await callModel(true);
+        // SillyTavern answers '{}' when a source cannot honour the schema. A real reply always
+        // carries "summary", so an empty object means "ask again without the schema".
+        if (String(rawText ?? '').trim() === '{}') rawText = await callModel(false);
 
         const extracted = extractJsonPayload(rawText);
         if (!extracted.ok) return { ok: false, error: extracted.error, retryPayload };
@@ -320,11 +360,13 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     // 6. Calendar (carries fractional hours & rotates seasons, B15)
     if (typeof delta.timeElapsedHours === 'number' && delta.timeElapsedHours > 0) {
         next.calendar = advanceCalendar(next.calendar, delta.timeElapsedHours);
-        const hLabel = Number.isInteger(delta.timeElapsedHours)
-            ? `+${delta.timeElapsedHours}h`
-            : `+${delta.timeElapsedHours}h`;
-        chipParts.push(hLabel);
+        chipParts.push(`+${delta.timeElapsedHours}h`);
     }
+
+    // 7. Game features (quests, conditions, abilities, encounter, party, shops)
+    const features = applyFeatureDeltas(next, delta, { hours: delta.timeElapsedHours });
+    next = features.campaign;
+    chipParts.push(...features.chipParts);
 
     if (delta.summary || chipParts.length > 0) {
         next.memory.volatileDeltas.push({

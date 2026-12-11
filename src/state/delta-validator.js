@@ -16,6 +16,7 @@ import {
     sanitizeJsonValue,
     validateInventoryItem,
 } from './validators.js';
+import { validateFeatureDeltas } from './feature-delta-validator.js';
 
 const INVENTORY_OPS = new Set(['add', 'remove', 'consume', 'equip', 'unequip']);
 
@@ -286,6 +287,7 @@ export function validateSidecarDelta(raw) {
             lawAndConflictOps,
             timeElapsedHours,
             summary: cleanString(clean.summary, '', 240),
+            ...validateFeatureDeltas(clean),
         },
     };
 }

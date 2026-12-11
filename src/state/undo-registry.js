@@ -11,6 +11,7 @@ import { removeItem, addItem } from '../engine/inventory.js';
 import { clampRelationshipScore } from '../engine/memory-books.js';
 import { fingerprintText } from '../prompt/formatters.js';
 import { isSafeIdentifier } from './constants.js';
+import { validateSidecarDelta } from './delta-validator.js';
 
 const MAX_UNDO_ENTRIES = 30;
 
@@ -211,6 +212,77 @@ export function createUndoRegistry() {
                 getSwipe: (sid) => rec.swipes.get(sid) ?? null,
                 setActiveSwipe: (sid) => { rec.activeSwipeId = sid; },
             };
+        },
+
+        /**
+         * Serializes the campaign's entries for chat metadata. Full snapshots stay in memory only:
+         * they hold the whole player and world and would bloat the chat file.
+         * @param {string} campaignId
+         */
+        exportEntries(campaignId) {
+            const map = byCampaign.get(campaignId);
+            if (!map) return [];
+            return [...map.values()].map((rec) => ({
+                messageKey: rec.messageKey,
+                messageIndex: rec.messageIndex,
+                activeSwipeId: rec.activeSwipeId,
+                orderSeq: rec.orderSeq,
+                swipes: [...rec.swipes.entries()].map(([swipeId, sw]) => ({
+                    swipeId,
+                    delta: sw.delta,
+                    chipSummary: sw.chipSummary,
+                    textLength: sw.textLength,
+                    textHash: sw.textHash,
+                    applied: sw.applied,
+                })),
+            }));
+        },
+
+        /**
+         * Restores entries saved by `exportEntries`. Chat metadata is untrusted (chats can be imported),
+         * so every delta goes through the sidecar validator again and entries are re-indexed by
+         * message key against the live chat; entries whose message is gone are dropped.
+         * @param {string} campaignId
+         * @param {unknown} rawEntries
+         * @param {Array<Record<string, any>>} liveChatMessages
+         */
+        hydrate(campaignId, rawEntries, liveChatMessages = []) {
+            const keyToIndex = new Map();
+            liveChatMessages.forEach((msg, idx) => keyToIndex.set(buildMessageKey(msg, idx), idx));
+            const map = new Map();
+            for (const raw of Array.isArray(rawEntries) ? rawEntries.slice(-MAX_UNDO_ENTRIES) : []) {
+                if (!raw || typeof raw !== 'object' || typeof raw.messageKey !== 'string') continue;
+                const idx = keyToIndex.get(raw.messageKey);
+                if (typeof idx !== 'number') continue;
+                const swipes = new Map();
+                for (const sw of Array.isArray(raw.swipes) ? raw.swipes : []) {
+                    if (!sw || typeof sw !== 'object' || !Number.isInteger(sw.swipeId) || sw.swipeId < 0) continue;
+                    const checked = sw.delta ? validateSidecarDelta(sw.delta) : null;
+                    const chip = sw.chipSummary && typeof sw.chipSummary === 'object' ? sw.chipSummary : {};
+                    const parts = Array.isArray(chip.parts) ? chip.parts.filter((p) => typeof p === 'string').slice(0, 20) : [];
+                    swipes.set(sw.swipeId, {
+                        snapshot: null,
+                        delta: checked?.ok ? checked.value : null,
+                        chipSummary: {
+                            messageIndex: idx,
+                            parts: parts.length ? parts : ['No mechanical changes'],
+                            details: Array.isArray(chip.details) ? chip.details.filter((p) => typeof p === 'string').slice(0, 20) : parts,
+                            rollSummary: typeof chip.rollSummary === 'string' ? chip.rollSummary.slice(0, 300) : null,
+                            reverted: Boolean(chip.reverted),
+                        },
+                        textLength: Math.max(0, Math.floor(Number(sw.textLength) || 0)),
+                        textHash: typeof sw.textHash === 'string' ? sw.textHash.slice(0, 16) : '',
+                        applied: Boolean(sw.applied),
+                    });
+                }
+                if (swipes.size === 0) continue;
+                const orderSeq = Math.max(0, Math.floor(Number(raw.orderSeq) || 0));
+                seqCounter = Math.max(seqCounter, orderSeq);
+                const activeSwipeId = Number.isInteger(raw.activeSwipeId) ? raw.activeSwipeId : [...swipes.keys()][0];
+                map.set(idx, { messageKey: raw.messageKey, messageIndex: idx, activeSwipeId, orderSeq, swipes });
+            }
+            byCampaign.set(campaignId, map);
+            return map.size;
         },
 
         getRecord(campaignId, messageIndex) {

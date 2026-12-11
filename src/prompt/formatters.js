@@ -154,15 +154,23 @@ export function selectTier2Turns(nativeMessages, fullChatMessages, lastFlushed) 
     return safeNativeTurns.slice(startIdx);
 }
 
+export const DEFAULT_PRESERVED_CONTEXT_MAX_CHARS = 12000;
+
 /**
- * Extracts non-Adventure-Mode system messages from SillyTavern's native prompt (World Info,
+ * Collects non-Adventure-Mode system messages from SillyTavern's native prompt (World Info,
  * Author's Note, Character Card, other extensions) so binding a campaign never drops them (B2).
+ * Blocks are kept in prompt order until the character budget runs out; the block that crosses
+ * the budget is cut and later blocks are dropped, and `truncated` reports that.
  * @param {Array<Record<string, any>>} nativeMessages
- * @returns {string[]}
+ * @param {number} [maxChars]
+ * @returns {{ blocks: string[], truncated: boolean, totalChars: number, keptChars: number }}
  */
-export function extractPreservedSystemContext(nativeMessages) {
-    const out = [];
-    for (const msg of nativeMessages) {
+export function collectPreservedSystemContext(nativeMessages, maxChars = DEFAULT_PRESERVED_CONTEXT_MAX_CHARS) {
+    const budget = Math.max(0, Math.floor(Number.isFinite(Number(maxChars)) ? Number(maxChars) : DEFAULT_PRESERVED_CONTEXT_MAX_CHARS));
+    const blocks = [];
+    let totalChars = 0;
+    let keptChars = 0;
+    for (const msg of Array.isArray(nativeMessages) ? nativeMessages : []) {
         if (!msg || msg.role !== 'system') continue;
         const text =
             typeof msg.content === 'string'
@@ -173,8 +181,22 @@ export function extractPreservedSystemContext(nativeMessages) {
         if (!text || text.startsWith('=== TIER 0:') || text.startsWith('=== TIER 1:') || text.startsWith('=== TIER 3:')) {
             continue;
         }
-        out.push(text.slice(0, 1200));
-        if (out.length >= 6) break;
+        totalChars += text.length;
+        const room = budget - keptChars;
+        if (room <= 0) continue;
+        const kept = text.length > room ? text.slice(0, room) : text;
+        blocks.push(kept);
+        keptChars += kept.length;
     }
-    return out;
+    return { blocks, truncated: keptChars < totalChars, totalChars, keptChars };
+}
+
+/**
+ * Returns only the preserved blocks (see `collectPreservedSystemContext`).
+ * @param {Array<Record<string, any>>} nativeMessages
+ * @param {number} [maxChars]
+ * @returns {string[]}
+ */
+export function extractPreservedSystemContext(nativeMessages, maxChars = DEFAULT_PRESERVED_CONTEXT_MAX_CHARS) {
+    return collectPreservedSystemContext(nativeMessages, maxChars).blocks;
 }
