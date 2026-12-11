@@ -37,11 +37,20 @@ export function createMockSTAdapter(options = {}) {
         options.generateRaw ??
         (async () => JSON.stringify({ resourceDeltas: {}, summary: 'No changes.' }));
 
+    const connectionProfiles = Array.isArray(options.connectionProfiles)
+        ? [...options.connectionProfiles]
+        : [
+              { id: 'prof_fast_sidecar', name: 'Fast Sidecar (Flash / Haiku)', api: 'openrouter', model: 'haiku' },
+              { id: 'prof_local_8b', name: 'Local Compactor (Llama 8B)', api: 'koboldcpp', model: 'llama-8b' },
+          ];
+    let generateImageImpl = options.generateImage ?? null;
+
     const state = {
         extensionSettings: options.extensionSettings ? { ...options.extensionSettings } : {},
         chats,
         extensionPrompts: new Map(),
         chatInputLog: /** @type {Array<{ text: string, autoSend: boolean }>} */ ([]),
+        generateRawLog: /** @type {Array<Record<string, any>>} */ ([]),
         saveSettingsCount: 0,
         saveMetadataCount: 0,
     };
@@ -60,6 +69,9 @@ export function createMockSTAdapter(options = {}) {
         ensureChat,
         setGenerateRawImpl(fn) {
             generateRawImpl = fn;
+        },
+        setGenerateImageImpl(fn) {
+            generateImageImpl = fn;
         },
         isConnected() {
             return true;
@@ -101,7 +113,20 @@ export function createMockSTAdapter(options = {}) {
             return currentChatId ? ensureChat(currentChatId).messages : [];
         },
         async generateRaw(req) {
+            state.generateRawLog.push({
+                connectionProfile: req.connectionProfile ?? '',
+                systemPrompt: req.systemPrompt ?? '',
+            });
             return generateRawImpl(req);
+        },
+        listConnectionProfiles() {
+            return [...connectionProfiles];
+        },
+        async generateImage(req) {
+            if (typeof generateImageImpl === 'function') {
+                return generateImageImpl(req);
+            }
+            return null;
         },
         setExtensionPrompt(key, value, position, depth, scan, role) {
             state.extensionPrompts.set(key, { value, position, depth, scan, role });

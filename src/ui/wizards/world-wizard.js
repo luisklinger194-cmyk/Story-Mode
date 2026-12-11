@@ -95,7 +95,7 @@ export function mountWorldWizard(container, { store, bridge, onToast, onComplete
         const opts = {
             generateRaw,
             timeoutMs: settings.sidecarTimeoutMs,
-            connectionProfile: settings.sidecarConnectionProfile,
+            connectionProfile: settings.generatorConnectionProfile || settings.sidecarConnectionProfile,
         };
 
         try {

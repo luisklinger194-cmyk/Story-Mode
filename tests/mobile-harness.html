@@ -263,6 +263,12 @@
                     summary: 'Slipped past the gate (-10g, -3 HP) and met the Lantern Runner.',
                 });
             },
+            generateImage: async ({ mode }) => {
+                const bg = mode === 'portrait' ? '%232c354c' : '%231b2638';
+                const accent = mode === 'portrait' ? '%23e0a458' : '%234ec98b';
+                const label = mode === 'portrait' ? 'NPC+Portrait' : 'Regional+Map+Backdrop';
+                return `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="${bg}"/><circle cx="160" cy="78" r="36" fill="${accent}" opacity="0.35"/><text x="160" y="148" fill="%23e8ecf4" font-family="sans-serif" font-size="14" text-anchor="middle">${label}</text></svg>`;
+            },
         });
 
         const app = initAdventureMode({ bridge: mockBridge });

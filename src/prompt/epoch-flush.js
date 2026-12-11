@@ -7,6 +7,7 @@
 
 import { processDueConflictTicks } from '../engine/conflicts.js';
 import { foldVolatileDeltasIntoBooks } from '../engine/memory-books.js';
+import { createCheckpoint } from '../state/checkpoints.js';
 import { extractJsonPayload, isPlainObject } from '../state/validators.js';
 import { buildTier1Prompt } from './assembler.js';
 
@@ -177,7 +178,8 @@ export async function executeEpochFlush({
             turnsToSummarize,
             generateRaw,
             timeoutMs: settings.sidecarTimeoutMs ?? 15000,
-            connectionProfile: settings.sidecarConnectionProfile ?? '',
+            connectionProfile:
+                settings.compactorConnectionProfile || settings.sidecarConnectionProfile || '',
         });
         if (llmRes.ok) {
             summaryText = llmRes.summary;
@@ -232,27 +234,14 @@ export async function executeEpochFlush({
     next.memory.cachedTier0 = campaign.memory.cachedTier0;
     next.memory.cachedTier1 = buildTier1Prompt(next);
 
-    // Step 5b: Save automatic Checkpoint snapshot
-    const checkpoint = {
-        checkpointId: `chk_ep${completedEpoch}_${nextLastFlushed + 1}_${next.checkpoints.length + 1}`,
+    // Step 5b: Save automatic Checkpoint snapshot linked into the branching checkpoint tree
+    const chkResult = createCheckpoint(next, {
         epoch: completedEpoch,
-        day: next.calendar.day,
-        messageIndex: nextLastFlushed,
         label: `Epoch ${completedEpoch} Flush (${reason})`,
-        createdAt: new Date().toISOString(),
-        snapshot: {
-            calendar: structuredClone(next.calendar),
-            player: structuredClone(next.player),
-            npcs: structuredClone(next.npcs),
-            world: structuredClone(next.world),
-            globalChronicleLength: next.memory.globalChronicle.length,
-        },
-    };
-    if (!Array.isArray(next.checkpoints)) next.checkpoints = [];
-    next.checkpoints.push(checkpoint);
-    if (next.checkpoints.length > 40) {
-        next.checkpoints = next.checkpoints.slice(-40);
-    }
+        messageIndex: nextLastFlushed,
+    });
+    next = chkResult.updatedCampaign;
+    const checkpoint = chkResult.checkpoint;
 
     return {
         ok: true,

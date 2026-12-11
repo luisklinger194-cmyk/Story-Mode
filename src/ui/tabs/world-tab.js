@@ -88,7 +88,7 @@ export function createWorldTabRenderer() {
      */
     return function renderWorldTab(
         container,
-        { campaign, onTravel, onTickConflict, onAdvanceDays },
+        { campaign, onTravel, onTickConflict, onAdvanceDays, onGenerateBackdrop },
     ) {
         container.replaceChildren();
 
@@ -106,7 +106,13 @@ export function createWorldTabRenderer() {
             btn.textContent = entry.label;
             btn.addEventListener('click', () => {
                 subTab = /** @type {'map' | 'factions' | 'laws' | 'conflicts'} */ (entry.id);
-                renderWorldTab(container, { campaign, onTravel, onTickConflict, onAdvanceDays });
+                renderWorldTab(container, {
+                    campaign,
+                    onTravel,
+                    onTickConflict,
+                    onAdvanceDays,
+                    onGenerateBackdrop,
+                });
             });
             switcher.append(btn);
         }
@@ -119,7 +125,7 @@ export function createWorldTabRenderer() {
         container.append(body);
 
         if (subTab === 'map') {
-            renderMap(body, { campaign, onTravel });
+            renderMap(body, { campaign, onTravel, onGenerateBackdrop });
         } else if (subTab === 'factions') {
             renderFactionsSubTab(body, campaign);
         } else if (subTab === 'laws') {

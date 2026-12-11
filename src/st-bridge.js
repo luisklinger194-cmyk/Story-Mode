@@ -272,6 +272,35 @@ export function createSTBridge(adapterOverride = null) {
             return true;
         },
 
+        listConnectionProfiles() {
+            const ctx = resolveLiveSTContext();
+            const settings = ctx?.extensionSettings ?? ctx?.extension_settings;
+            const profiles = settings?.connectionManager?.profiles;
+            if (!Array.isArray(profiles)) return [];
+            return profiles
+                .filter((p) => p && typeof p === 'object' && p.id)
+                .map((p) => ({
+                    id: String(p.id),
+                    name: String(p.name || p.id),
+                    api: String(p.api || ''),
+                    model: String(p.model || ''),
+                }));
+        },
+
+        async generateImage({ prompt, mode = 'background' }) {
+            const ctx = resolveLiveSTContext();
+            if (!ctx || typeof ctx.executeSlashCommandsWithOptions !== 'function') {
+                return null;
+            }
+            const sdMode = mode === 'portrait' ? 'face' : 'background';
+            const safePrompt = String(prompt ?? '').replace(/"/g, "'").slice(0, 500);
+            const result = await ctx.executeSlashCommandsWithOptions(
+                `/sd quiet=true mode=${sdMode} ${safePrompt}`,
+            );
+            const pipe = typeof result === 'string' ? result : result?.pipe;
+            return typeof pipe === 'string' && pipe.trim() ? pipe.trim() : null;
+        },
+
         getDomAnchors() {
             if (typeof document === 'undefined') {
                 return {

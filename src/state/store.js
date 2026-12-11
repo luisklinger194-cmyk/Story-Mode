@@ -23,6 +23,8 @@ export const DEFAULT_EXTENSION_SETTINGS = Object.freeze({
     epochTurnLimit: 12,
     slidingWindowTurns: 6,
     sidecarConnectionProfile: '',
+    compactorConnectionProfile: '',
+    generatorConnectionProfile: '',
 });
 
 const MAX_UNDO_ENTRIES = 30;
@@ -152,6 +154,19 @@ export function createCampaignStore(bridge) {
                 notify('campaign_created', campaign.campaignId);
             }
             return campaign;
+        },
+
+        async registerCampaignObject(campaign, options = {}) {
+            const root = ensureRoot();
+            const clone = structuredClone(campaign);
+            root.campaigns[clone.campaignId] = clone;
+            bridge.saveSettingsDebounced();
+            if (options.bindToCurrentChat) {
+                await this.bindCampaignToCurrentChat(clone.campaignId);
+            } else {
+                notify('campaign_created', clone.campaignId);
+            }
+            return clone;
         },
 
         /**

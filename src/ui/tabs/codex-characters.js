@@ -20,9 +20,12 @@ export function createCharactersSubTabRenderer() {
 
     /**
      * @param {HTMLElement} container
-     * @param {{ campaign: Record<string, any>, store: any, onToast: Function, onRerender: () => void }} deps
+     * @param {{ campaign: Record<string, any>, store: any, onToast: Function, onGeneratePortrait?: (npcId: string) => void, onRerender: () => void }} deps
      */
-    return function renderCharactersSubTab(container, { campaign, store, onToast, onRerender }) {
+    return function renderCharactersSubTab(
+        container,
+        { campaign, store, onToast, onGeneratePortrait, onRerender },
+    ) {
         const sorted = listNpcsSortedByProximity(campaign);
 
         const topRow = document.createElement('div');
@@ -141,6 +144,23 @@ export function createCharactersSubTabRenderer() {
             card.append(relRow);
 
             if (isOpen) {
+                const rawNpc = campaign.npcs?.[book.npcId];
+                if (rawNpc?.portraitUrl) {
+                    const img = document.createElement('img');
+                    img.className = 'stam-npc-portrait';
+                    img.src = rawNpc.portraitUrl;
+                    img.alt = `${book.name} portrait`;
+                    card.append(img);
+                }
+                if (typeof onGeneratePortrait === 'function') {
+                    const pBtn = document.createElement('button');
+                    pBtn.type = 'button';
+                    pBtn.className = 'stam-btn stam-btn-ghost';
+                    pBtn.textContent = rawNpc?.portraitUrl ? '🎨 Regenerate Portrait' : '🎨 Generate Portrait';
+                    pBtn.addEventListener('click', () => onGeneratePortrait(book.npcId));
+                    card.append(pBtn);
+                }
+
                 // What They Know (knownFacts)
                 const knowTitle = document.createElement('strong');
                 knowTitle.textContent = 'What They Know (Asymmetric Scope)';

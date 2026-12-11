@@ -1,7 +1,8 @@
 /**
  * @fileoverview Entrypoint for st-adventure-mode (SillyTavern third-party extension).
- * Wires SillyTavern hooks through src/st-bridge.js, enforces dormant unbound-chat isolation,
- * runs 4-tier prompt assembly, async sidecar extraction, Epoch Flush compaction, and mobile UI shell.
+ * Wires SillyTavern hooks via src/st-bridge.js across all 4 phases:
+ * 4-tier prompt cache & live telemetry, async sidecar & Epoch Flush, map/geopolitics/conflicts,
+ * branching checkpoints, multi-profile routing, optional media hooks, and mobile-first UI shell.
  */
 
 import {
@@ -9,11 +10,18 @@ import {
     processDueConflictTicks,
     tickConflictClock,
 } from './src/engine/conflicts.js';
-import { resolveTravel } from './src/engine/map-graph.js';
+import { getNode, resolveTravel } from './src/engine/map-graph.js';
 import { assemblePromptStack, parseCyoaChoices } from './src/prompt/assembler.js';
 import { executeEpochFlush, shouldTriggerEpochFlush } from './src/prompt/epoch-flush.js';
+import { requestMapBackdrop, requestNpcPortrait } from './src/prompt/media.js';
 import { applyValidatedDelta, extractTurnDelta } from './src/prompt/sidecar.js';
+import { computeCacheTelemetry, createTelemetryMonitor } from './src/prompt/telemetry.js';
 import { createSTBridge, EXTENSION_KEY, PROMPT_TYPES, ST_EVENTS } from './src/st-bridge.js';
+import {
+    createCheckpoint,
+    forkCampaignFromCheckpoint,
+    rewindToCheckpoint,
+} from './src/state/checkpoints.js';
 import { createCampaignStore } from './src/state/store.js';
 import { createActionStripController } from './src/ui/action-strip.js';
 import { createBottomSheetController } from './src/ui/bottom-sheet.js';
@@ -29,6 +37,7 @@ import { mountWorldWizard } from './src/ui/wizards/world-wizard.js';
 export function initAdventureMode(options = {}) {
     const bridge = options.bridge ?? createSTBridge();
     const store = createCampaignStore(bridge);
+    const telemetryMonitor = createTelemetryMonitor();
     const mountParent =
         options.mountContainer ?? (typeof document !== 'undefined' ? document.body : null);
 
@@ -49,14 +58,29 @@ export function initAdventureMode(options = {}) {
     /** @type {'world' | 'persona' | null} */
     let activeWizard = null;
 
-    function showToast(opts) {
-        hud?.showToast(opts);
-    }
+    const showToast = (opts) => hud?.showToast(opts);
 
     function openWizard(kind) {
         activeWizard = kind;
         mountUiShell();
         sheet?.openTab(kind === 'world' ? 'codex' : 'character', 'expanded');
+    }
+
+    function getLiveTelemetry(campaign) {
+        if (!campaign) return null;
+        const cached = telemetryMonitor.getLatest(campaign.campaignId);
+        if (cached && cached.epochCounter === campaign.memory?.epochCounter) {
+            return cached;
+        }
+        const chatMsgs = bridge.getChatMessages().map((m) => ({
+            role: m.is_user ? 'user' : (m.role ?? 'assistant'),
+            content: String(m.mes ?? m.content ?? ''),
+        }));
+        return computeCacheTelemetry({
+            campaign,
+            chatMessages: chatMsgs,
+            settings: store.getSettings(),
+        });
     }
 
     function unmountUiShell() {
@@ -87,7 +111,8 @@ export function initAdventureMode(options = {}) {
             settings,
             reason,
             previousDay: flushOpts.previousDay ?? null,
-            allowDeterministicFallback: reason === 'manual' || reason === 'travel' || reason === 'faction_turn',
+            allowDeterministicFallback:
+                reason === 'manual' || reason === 'travel' || reason === 'faction_turn',
         });
 
         if (!res.ok) {
@@ -102,6 +127,7 @@ export function initAdventureMode(options = {}) {
         }
 
         store.updateCampaign(campaignId, () => res.updatedCampaign);
+        telemetryMonitor.acceptCurrentPrefix(res.updatedCampaign);
         const notes = [];
         if (res.promotedNpcIds.length) notes.push(`${res.promotedNpcIds.length} NPC book(s) promoted`);
         if (res.appliedConflictEffects?.length) notes.push(res.appliedConflictEffects[0]);
@@ -152,20 +178,90 @@ export function initAdventureMode(options = {}) {
         const tickResult = processDueConflictTicks(shifted, prevDay, nextDay);
         store.updateCampaign(campaignId, () => tickResult.updatedCampaign);
         if (tickResult.completedConflicts.length > 0) {
-            showToast({
-                message: `Day ${nextDay}: ${tickResult.appliedEffects.join(' · ')}`,
-                tone: 'warn',
-            });
+            showToast({ message: `Day ${nextDay}: ${tickResult.appliedEffects.join(' · ')}`, tone: 'warn' });
             await runEpochFlush(campaignId, 'faction_turn');
         } else if (tickResult.tickedConflicts.length > 0) {
-            showToast({
-                message: `Day ${nextDay}: ${tickResult.tickedConflicts.length} conflict clock(s) ticked.`,
-                tone: 'info',
-            });
+            showToast({ message: `Day ${nextDay}: ${tickResult.tickedConflicts.length} clock(s) ticked.`, tone: 'info' });
             await runEpochFlush(campaignId, 'faction_turn');
         } else {
             showToast({ message: `Advanced to Day ${nextDay}.`, tone: 'info' });
         }
+    }
+
+    function handleSaveCheckpoint(campaignId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const msgIdx = Math.max(-1, bridge.getChatMessages().length - 1);
+        const { updatedCampaign, checkpoint } = createCheckpoint(campaign, {
+            messageIndex: msgIdx,
+            label: `Day ${campaign.calendar.day} · Manual Checkpoint`,
+        });
+        store.updateCampaign(campaignId, () => updatedCampaign);
+        showToast({ message: `Saved checkpoint: ${checkpoint.label}`, tone: 'ok' });
+    }
+
+    function handleRewindCheckpoint(campaignId, checkpointId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const res = rewindToCheckpoint(campaign, checkpointId);
+        if (!res.ok) {
+            showToast({ message: res.error, tone: 'error' });
+            return;
+        }
+        store.updateCampaign(campaignId, () => res.updatedCampaign);
+        telemetryMonitor.acceptCurrentPrefix(res.updatedCampaign);
+        showToast({ message: `Rewound to "${res.checkpoint.label}"`, tone: 'warn' });
+    }
+
+    async function handleForkCheckpoint(campaignId, checkpointId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const res = forkCampaignFromCheckpoint(campaign, checkpointId);
+        if (!res.ok) {
+            showToast({ message: res.error, tone: 'error' });
+            return;
+        }
+        await store.registerCampaignObject(res.forkedCampaign, { bindToCurrentChat: true });
+        telemetryMonitor.acceptCurrentPrefix(res.forkedCampaign);
+        showToast({ message: `Forked & bound "${res.forkedCampaign.title}"`, tone: 'ok' });
+    }
+
+    async function handleGeneratePortrait(campaignId, npcId) {
+        const campaign = store.getCampaign(campaignId);
+        const npcBook = campaign?.npcs?.[npcId];
+        if (!campaign || !npcBook) return;
+        const res = await requestNpcPortrait({
+            npcBook,
+            worldSeed: campaign.world?.seed,
+            generateImage: (req) => bridge.generateImage?.(req),
+        });
+        if (!res.ok) {
+            showToast({ message: `Portrait skipped: ${res.error}`, tone: 'warn' });
+            return;
+        }
+        store.updateCampaign(campaignId, (d) => {
+            if (d.npcs?.[npcId]) d.npcs[npcId].portraitUrl = res.imageUrl;
+        });
+        showToast({ message: `Updated portrait for ${npcBook.name}`, tone: 'ok' });
+    }
+
+    async function handleGenerateBackdrop(campaignId) {
+        const campaign = store.getCampaign(campaignId);
+        if (!campaign) return;
+        const activeNode = getNode(campaign.world?.map, campaign.world?.map?.currentNodeId);
+        const res = await requestMapBackdrop({
+            worldSeed: campaign.world?.seed,
+            activeNode,
+            generateImage: (req) => bridge.generateImage?.(req),
+        });
+        if (!res.ok) {
+            showToast({ message: `Map backdrop skipped: ${res.error}`, tone: 'warn' });
+            return;
+        }
+        store.updateCampaign(campaignId, (d) => {
+            d.world.map.backdropUrl = res.imageUrl;
+        });
+        showToast({ message: 'Generated regional map backdrop', tone: 'ok' });
     }
 
     function mountUiShell() {
@@ -208,6 +304,7 @@ export function initAdventureMode(options = {}) {
                         onToast: showToast,
                         onDone: () => {
                             activeWizard = null;
+                            telemetryMonitor.acceptCurrentPrefix(store.getBoundCampaign());
                             sheet?.openTab('character', 'peek');
                         },
                     });
@@ -234,15 +331,22 @@ export function initAdventureMode(options = {}) {
                         onTravel: (nodeId) => void handleTravelToNode(campaign.campaignId, nodeId),
                         onTickConflict: (cId) => void handleTickConflict(campaign.campaignId, cId),
                         onAdvanceDays: (days) => void handleAdvanceDays(campaign.campaignId, days),
+                        onGenerateBackdrop: () => void handleGenerateBackdrop(campaign.campaignId),
                     });
                 } else {
                     renderCodexTab(contentEl, {
                         campaign,
                         store,
+                        connectionProfiles: bridge.listConnectionProfiles?.() ?? [],
+                        telemetry: getLiveTelemetry(campaign),
                         onToast: showToast,
                         onManualEpochFlush: () => void runEpochFlush(campaign.campaignId, 'manual'),
                         onOpenWorldWizard: () => openWizard('world'),
                         onOpenPersonaWizard: () => openWizard('persona'),
+                        onSaveCheckpoint: () => handleSaveCheckpoint(campaign.campaignId),
+                        onRewindCheckpoint: (id) => handleRewindCheckpoint(campaign.campaignId, id),
+                        onForkCheckpoint: (id) => void handleForkCheckpoint(campaign.campaignId, id),
+                        onGeneratePortrait: (npcId) => void handleGeneratePortrait(campaign.campaignId, npcId),
                     });
                 }
             },
@@ -323,7 +427,7 @@ export function initAdventureMode(options = {}) {
         syncSendBarOffset();
         if (campaign) {
             const settings = store.getSettings();
-            hud?.render(campaign);
+            hud?.render(campaign, getLiveTelemetry(campaign));
             actionStrip?.update({
                 campaign,
                 choices: store.getLatestChoices(),
@@ -407,6 +511,10 @@ export function initAdventureMode(options = {}) {
                 { pendingRoll },
                 { cacheControlMode: cacheMode === 'anthropic' ? 'anthropic' : 'none' },
             );
+            const report = telemetryMonitor.record(campaign, eventData.chat, settings, assembled);
+            if (report.driftDetected) {
+                showToast({ message: report.mutationAlerts[0].message, tone: 'warn' });
+            }
             eventData.chat.splice(0, eventData.chat.length, ...assembled.messages);
         }),
         bridge.on(ST_EVENTS.MESSAGE_RECEIVED, async (messageIndex) => {
@@ -444,6 +552,7 @@ export function initAdventureMode(options = {}) {
     return {
         bridge,
         store,
+        telemetryMonitor,
         syncUi,
         showToast,
         runEpochFlush,

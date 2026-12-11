@@ -47,7 +47,7 @@ export function mountPersonaWizard(container, { campaign, store, bridge, onToast
             userPrompt: guidedPrompt,
             generateRaw: (req) => bridge.generateRaw(req),
             timeoutMs: settings.sidecarTimeoutMs,
-            connectionProfile: settings.sidecarConnectionProfile,
+            connectionProfile: settings.generatorConnectionProfile || settings.sidecarConnectionProfile,
         });
         busy = false;
         if (!res.ok) {

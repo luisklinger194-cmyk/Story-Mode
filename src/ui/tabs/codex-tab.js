@@ -1,102 +1,41 @@
 /**
- * @fileoverview Codex Tab (Characters Memory Books | Chronicle & Epoch Flush | Saves & Wizards)
- * plus Phase 1-2 lightweight World & Active Laws preview card (SPEC §5.2).
+ * @fileoverview Codex Tab (Characters Memory Books | Chronicle, Live Cache Telemetry & Multi-Profile Routing |
+ * Saves, Branching Checkpoints & Wizards) (SPEC §5.2, §6 Phase 4).
  */
 
-import { fingerprintText, getActiveJurisdiction } from '../../prompt/assembler.js';
+import { computeCacheTelemetry } from '../../prompt/telemetry.js';
 import { createCharactersSubTabRenderer } from './codex-characters.js';
+import { createCheckpointsUiRenderer } from './codex-checkpoints.js';
 
 /**
- * Renders the read-only World & Active Laws card (interactive SVG map & diplomacy arrive in Phase 3).
- * @param {HTMLElement} container
- * @param {{ campaign: Record<string, any> }} deps
- */
-export function renderWorldPreviewTab(container, { campaign }) {
-    container.replaceChildren();
-    const { node, polity, activeLaws } = getActiveJurisdiction(campaign);
-
-    const locCard = document.createElement('section');
-    locCard.className = 'stam-card';
-    const locTitle = document.createElement('h3');
-    locTitle.className = 'stam-card-title';
-    locTitle.textContent = node?.name ?? 'Starting Area';
-    const locMeta = document.createElement('div');
-    locMeta.className = 'stam-muted';
-    locMeta.textContent = [
-        node?.region || 'Frontier',
-        polity ? `Controlled by ${polity.name}` : 'Unclaimed territory',
-        `Day ${campaign.calendar.day}, ${String(campaign.calendar.hour).padStart(2, '0')}:00`,
-    ].join(' · ');
-    locCard.append(locTitle, locMeta);
-    container.append(locCard);
-
-    const lawCard = document.createElement('section');
-    lawCard.className = 'stam-card';
-    const lawTitle = document.createElement('h3');
-    lawTitle.className = 'stam-card-title';
-    lawTitle.textContent = polity ? `Active Laws — ${polity.name}` : 'Active Jurisdiction Laws';
-    lawCard.append(lawTitle);
-    if (activeLaws.length === 0) {
-        const none = document.createElement('div');
-        none.className = 'stam-muted';
-        none.textContent = 'No enforced statutes in this jurisdiction.';
-        lawCard.append(none);
-    } else {
-        for (const law of activeLaws) {
-            const row = document.createElement('div');
-            row.className = 'stam-row';
-            const left = document.createElement('div');
-            const t = document.createElement('div');
-            t.style.fontWeight = '700';
-            t.textContent = law.title || law.tag;
-            const d = document.createElement('div');
-            d.className = 'stam-muted';
-            d.textContent = law.summary || `Tag: ${law.tag}`;
-            left.append(t, d);
-            const sev = document.createElement('span');
-            sev.className =
-                law.severity === 'imprisonment' || law.severity === 'execution'
-                    ? 'stam-badge stam-badge-danger'
-                    : 'stam-badge stam-badge-warn';
-            sev.textContent = law.severity;
-            row.append(left, sev);
-            lawCard.append(row);
-        }
-    }
-    container.append(lawCard);
-}
-
-/**
- * Creates a stateful Codex Tab renderer with Characters, Chronicle, and Saves sub-tabs (SPEC §5.2).
+ * Creates a stateful Codex Tab renderer with Characters, Chronicle, and Saves sub-tabs.
  */
 export function createCodexTabRenderer() {
     let subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ ('characters');
     const renderCharacters = createCharactersSubTabRenderer();
+    const renderCheckpoints = createCheckpointsUiRenderer();
 
     /**
      * @param {HTMLElement} container
      * @param {Object} deps
      * @param {Record<string, any>} deps.campaign
      * @param {ReturnType<import('../../state/store.js').createCampaignStore>} deps.store
+     * @param {Array<{ id: string, name: string }>} [deps.connectionProfiles]
+     * @param {Record<string, any> | null} [deps.telemetry]
      * @param {(opts: Record<string, any>) => void} deps.onToast
      * @param {() => void} [deps.onManualEpochFlush]
      * @param {() => void} [deps.onOpenWorldWizard]
      * @param {() => void} [deps.onOpenPersonaWizard]
+     * @param {() => void} [deps.onSaveCheckpoint]
+     * @param {(checkpointId: string) => void} [deps.onRewindCheckpoint]
+     * @param {(checkpointId: string) => void} [deps.onForkCheckpoint]
+     * @param {(npcId: string) => void} [deps.onGeneratePortrait]
      */
-    return function renderCodexTab(
-        container,
-        { campaign, store, onToast, onManualEpochFlush, onOpenWorldWizard, onOpenPersonaWizard },
-    ) {
+    return function renderCodexTab(container, deps) {
+        const { campaign, store, onToast } = deps;
         container.replaceChildren();
         const rerender = () =>
-            renderCodexTab(container, {
-                campaign: store.getBoundCampaign() ?? campaign,
-                store,
-                onToast,
-                onManualEpochFlush,
-                onOpenWorldWizard,
-                onOpenPersonaWizard,
-            });
+            renderCodexTab(container, { ...deps, campaign: store.getBoundCampaign() ?? campaign });
 
         const switcher = document.createElement('div');
         switcher.className = 'stam-filter-bar';
@@ -118,48 +57,92 @@ export function createCodexTabRenderer() {
         container.append(switcher);
 
         if (subTab === 'characters') {
-            renderCharacters(container, { campaign, store, onToast, onRerender: rerender });
+            renderCharacters(container, {
+                campaign,
+                store,
+                onToast,
+                onGeneratePortrait: deps.onGeneratePortrait,
+                onRerender: rerender,
+            });
             return;
         }
         if (subTab === 'chronicle') {
-            renderChronicleSubTab(container, { campaign, store, onToast, onManualEpochFlush });
+            renderChronicleSubTab(container, deps);
             return;
         }
-        renderSavesSubTab(container, {
-            campaign,
-            store,
-            onToast,
-            onOpenWorldWizard,
-            onOpenPersonaWizard,
-        });
+        renderSavesSubTab(container, deps, renderCheckpoints, rerender);
     };
 }
 
-function renderChronicleSubTab(container, { campaign, store, onToast, onManualEpochFlush }) {
+function renderChronicleSubTab(container, deps) {
+    const { campaign, store, onToast, onManualEpochFlush, connectionProfiles = [] } = deps;
     const settings = store.getSettings();
-    const t0Hash = fingerprintText(campaign.memory.cachedTier0 || '');
-    const t1Hash = fingerprintText(campaign.memory.cachedTier1 || '');
+    const telemetry =
+        deps.telemetry ?? computeCacheTelemetry({ campaign, chatMessages: [], settings });
 
+    // 1. Live Cache Telemetry & Prefix Integrity Card
     const cacheCard = document.createElement('section');
     cacheCard.className = 'stam-card';
     const cHead = document.createElement('div');
     cHead.className = 'stam-card-header';
     const cTitle = document.createElement('h3');
     cTitle.className = 'stam-card-title';
-    cTitle.textContent = `Epoch ${campaign.memory.epochCounter} · Cache Telemetry`;
+    cTitle.textContent = `Epoch ${telemetry.epochCounter} · Cache Telemetry`;
+    const hitBadge = document.createElement('span');
+    hitBadge.className = telemetry.driftDetected
+        ? 'stam-badge stam-badge-danger'
+        : telemetry.estimatedCacheHitPercent >= 70
+          ? 'stam-badge stam-badge-ok'
+          : 'stam-badge stam-badge-warn';
+    hitBadge.textContent = telemetry.driftDetected
+        ? '⚠ Prefix Drift'
+        : `${telemetry.estimatedCacheHitPercent}% Cached`;
+    cHead.append(cTitle, hitBadge);
+    cacheCard.append(cHead);
+
+    // Visual 4-tier token proportion bar
+    const total = Math.max(1, telemetry.tokens.total);
+    const bar = document.createElement('div');
+    bar.className = 'stam-tier-bar';
+    for (const [cls, tok] of [
+        ['stam-t0', telemetry.tokens.tier0],
+        ['stam-t1', telemetry.tokens.tier1],
+        ['stam-t2', telemetry.tokens.tier2],
+        ['stam-t3', telemetry.tokens.tier3 + telemetry.tokens.latestTurn],
+    ]) {
+        const seg = document.createElement('div');
+        seg.className = `stam-tier-seg ${cls}`;
+        seg.style.width = `${Math.max(tok > 0 ? 4 : 0, Math.round((tok / total) * 100))}%`;
+        bar.append(seg);
+    }
+    cacheCard.append(bar);
+
+    const tokenBreakdown = document.createElement('div');
+    tokenBreakdown.className = 'stam-muted';
+    tokenBreakdown.textContent = `T0: ~${telemetry.tokens.tier0}t · T1: ~${telemetry.tokens.tier1}t · T2: ~${telemetry.tokens.tier2}t · T3: ~${telemetry.tokens.tier3}t (Total ~${telemetry.tokens.total}t)`;
+    const hashMeta = document.createElement('div');
+    hashMeta.className = 'stam-muted';
+    hashMeta.textContent = `Next Flush in ${telemetry.turnsUntilFlush} turn(s) (${telemetry.turnsSinceFlush}/${telemetry.epochTurnLimit}) · T0 #${telemetry.tier0Hash} · T1 #${telemetry.tier1Hash}`;
+    cacheCard.append(tokenBreakdown, hashMeta);
+
+    if (telemetry.driftDetected) {
+        for (const alert of telemetry.mutationAlerts) {
+            const warn = document.createElement('div');
+            warn.className = 'stam-badge stam-badge-danger';
+            warn.textContent = `⚠ ${alert.message}`;
+            cacheCard.append(warn);
+        }
+    }
+
     const flushBtn = document.createElement('button');
     flushBtn.type = 'button';
     flushBtn.className = 'stam-btn stam-btn-primary';
     flushBtn.textContent = 'Compact & Checkpoint';
     flushBtn.addEventListener('click', () => onManualEpochFlush?.());
-    cHead.append(cTitle, flushBtn);
-
-    const stats = document.createElement('div');
-    stats.className = 'stam-muted';
-    stats.textContent = `Turns since flush: ${campaign.memory.turnsSinceFlush}/${settings.epochTurnLimit} · Tier0 #${t0Hash} · Tier1 #${t1Hash} · Checkpoints: ${campaign.checkpoints.length}`;
-    cacheCard.append(cHead, stats);
+    cacheCard.append(flushBtn);
     container.append(cacheCard);
 
+    // 2. Global Plot Chronicle Timeline
     const timeline = document.createElement('section');
     timeline.className = 'stam-card';
     const tlTitle = document.createElement('h3');
@@ -171,7 +154,7 @@ function renderChronicleSubTab(container, { campaign, store, onToast, onManualEp
     if (entries.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'stam-muted';
-        empty.textContent = 'No compacted chronicle entries yet. Tap "Compact & Checkpoint" to fold turns.';
+        empty.textContent = 'No compacted chronicle entries yet. Tap "Compact & Checkpoint" above.';
         timeline.append(empty);
     } else {
         for (const entry of [...entries].reverse()) {
@@ -192,9 +175,47 @@ function renderChronicleSubTab(container, { campaign, store, onToast, onManualEp
     }
     container.append(timeline);
 
-    // Cache & Sidecar Engine Controls
+    // 3. Multi-Profile Routing & Cache Engine Controls
     const cfgCard = document.createElement('section');
     cfgCard.className = 'stam-card';
+    const cfgTitle = document.createElement('h3');
+    cfgTitle.className = 'stam-card-title';
+    cfgTitle.textContent = 'Multi-Profile Routing & Engine';
+    cfgCard.append(cfgTitle);
+
+    const profileSpecs = [
+        { key: 'sidecarConnectionProfile', label: 'Sidecar Delta Profile' },
+        { key: 'compactorConnectionProfile', label: 'Epoch Compactor Profile' },
+        { key: 'generatorConnectionProfile', label: 'World / Persona Generator Profile' },
+    ];
+    for (const spec of profileSpecs) {
+        const field = document.createElement('label');
+        field.className = 'stam-field';
+        const lbl = document.createElement('span');
+        lbl.className = 'stam-muted';
+        lbl.textContent = spec.label;
+        const sel = document.createElement('select');
+        sel.className = 'stam-select';
+        const defOpt = document.createElement('option');
+        defOpt.value = '';
+        defOpt.textContent = 'Use Active SillyTavern Profile';
+        defOpt.selected = !settings[spec.key];
+        sel.append(defOpt);
+        for (const prof of connectionProfiles) {
+            const o = document.createElement('option');
+            o.value = prof.id;
+            o.textContent = prof.name;
+            o.selected = settings[spec.key] === prof.id;
+            sel.append(o);
+        }
+        sel.addEventListener('change', () => {
+            store.updateSettings({ [spec.key]: sel.value });
+            onToast({ message: `${spec.label} updated`, tone: 'info' });
+        });
+        field.append(lbl, sel);
+        cfgCard.append(field);
+    }
+
     const modeSelect = document.createElement('select');
     modeSelect.className = 'stam-select';
     for (const opt of [
@@ -226,10 +247,18 @@ function renderChronicleSubTab(container, { campaign, store, onToast, onManualEp
     container.append(cfgCard);
 }
 
-function renderSavesSubTab(
-    container,
-    { campaign, store, onToast, onOpenWorldWizard, onOpenPersonaWizard },
-) {
+function renderSavesSubTab(container, deps, renderCheckpoints, rerender) {
+    const {
+        campaign,
+        store,
+        onToast,
+        onOpenWorldWizard,
+        onOpenPersonaWizard,
+        onSaveCheckpoint,
+        onRewindCheckpoint,
+        onForkCheckpoint,
+    } = deps;
+
     // 1. Mobile Wizards Launcher Card
     const wizCard = document.createElement('section');
     wizCard.className = 'stam-card';
@@ -257,19 +286,23 @@ function renderSavesSubTab(
     wizCard.append(wizTitle, wizRow);
     container.append(wizCard);
 
-    // 2. Active Bound Campaign Card
-    const boundCard = document.createElement('section');
-    boundCard.className = 'stam-card';
-    const boundTop = document.createElement('div');
-    boundTop.className = 'stam-card-header';
-    const boundInfo = document.createElement('div');
-    const bTitle = document.createElement('h3');
-    bTitle.className = 'stam-card-title';
-    bTitle.textContent = campaign.title;
-    const bMeta = document.createElement('div');
-    bMeta.className = 'stam-muted';
-    bMeta.textContent = `${campaign.playMode.toUpperCase()} · ${campaign.progressionMode} · Day ${campaign.calendar.day}`;
-    boundInfo.append(bTitle, bMeta);
+    // 2. Branching Checkpoints Tree & State-Diff Preview
+    renderCheckpoints(container, {
+        campaign,
+        onSaveCheckpoint: () => onSaveCheckpoint?.(),
+        onRewind: (id) => onRewindCheckpoint?.(id),
+        onFork: (id) => onForkCheckpoint?.(id),
+        onRerender: rerender,
+    });
+
+    // 3. Saved Campaigns Registry
+    const listCard = document.createElement('section');
+    listCard.className = 'stam-card';
+    const listHead = document.createElement('div');
+    listHead.className = 'stam-card-header';
+    const listTitle = document.createElement('h3');
+    listTitle.className = 'stam-card-title';
+    listTitle.textContent = 'All Saved Campaigns';
     const unbindBtn = document.createElement('button');
     unbindBtn.type = 'button';
     unbindBtn.className = 'stam-btn stam-btn-danger';
@@ -278,17 +311,9 @@ function renderSavesSubTab(
         await store.unbindCurrentChat();
         onToast({ message: 'Chat unbound (Adventure Mode dormant).', tone: 'info' });
     });
-    boundTop.append(boundInfo, unbindBtn);
-    boundCard.append(boundTop);
-    container.append(boundCard);
+    listHead.append(listTitle, unbindBtn);
+    listCard.append(listHead);
 
-    // 3. Saved Campaigns Registry
-    const listCard = document.createElement('section');
-    listCard.className = 'stam-card';
-    const listTitle = document.createElement('h3');
-    listTitle.className = 'stam-card-title';
-    listTitle.textContent = 'All Saved Campaigns';
-    listCard.append(listTitle);
     for (const item of store.listCampaigns()) {
         const row = document.createElement('div');
         row.className = 'stam-item-card';

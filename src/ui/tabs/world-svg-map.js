@@ -34,9 +34,9 @@ export function createWorldMapRenderer() {
 
     /**
      * @param {HTMLElement} container
-     * @param {{ campaign: Record<string, any>, onTravel: (nodeId: string) => void }} deps
+     * @param {{ campaign: Record<string, any>, onTravel: (nodeId: string) => void, onGenerateBackdrop?: () => void }} deps
      */
-    return function renderWorldMap(container, { campaign, onTravel }) {
+    return function renderWorldMap(container, { campaign, onTravel, onGenerateBackdrop }) {
         const map = campaign.world?.map ?? { nodes: [], edges: [], currentNodeId: '' };
         const polities = Array.isArray(campaign.world?.polities) ? campaign.world.polities : [];
         const conflicts = Array.isArray(campaign.world?.conflicts) ? campaign.world.conflicts : [];
@@ -66,10 +66,10 @@ export function createWorldMapRenderer() {
         toolbar.className = 'stam-card-header';
         const heading = document.createElement('h3');
         heading.className = 'stam-card-title';
-        heading.textContent = 'Regional Map (Drag / Zoom)';
+        heading.textContent = 'Regional Map';
 
         const zoomCtrls = document.createElement('div');
-        zoomCtrls.className = 'stam-row';
+        zoomCtrls.className = 'stam-row stam-nowrap';
         const outBtn = document.createElement('button');
         outBtn.type = 'button';
         outBtn.className = 'stam-icon-btn';
@@ -91,6 +91,13 @@ export function createWorldMapRenderer() {
 
         const viewport = document.createElement('div');
         viewport.className = 'stam-map-viewport';
+        if (map.backdropUrl) {
+            const bgImg = document.createElement('img');
+            bgImg.className = 'stam-map-backdrop';
+            bgImg.src = map.backdropUrl;
+            bgImg.alt = 'Regional map backdrop';
+            viewport.append(bgImg);
+        }
         const svg = svgEl('svg', {
             viewBox: '0 0 340 210',
             class: 'stam-map-svg',
@@ -247,7 +254,7 @@ export function createWorldMapRenderer() {
             g.addEventListener('click', () => {
                 selectedNodeId = node.id;
                 container.replaceChildren();
-                renderWorldMap(container, { campaign, onTravel });
+                renderWorldMap(container, { campaign, onTravel, onGenerateBackdrop });
             });
             camera.append(g);
         }
@@ -268,11 +275,19 @@ export function createWorldMapRenderer() {
             btn.addEventListener('click', () => {
                 selectedNodeId = node.id;
                 container.replaceChildren();
-                renderWorldMap(container, { campaign, onTravel });
+                renderWorldMap(container, { campaign, onTravel, onGenerateBackdrop });
             });
             nodeStrip.append(btn);
         }
         mapCard.append(nodeStrip);
+        if (typeof onGenerateBackdrop === 'function') {
+            const bgBtn = document.createElement('button');
+            bgBtn.type = 'button';
+            bgBtn.className = 'stam-btn stam-btn-ghost';
+            bgBtn.textContent = map.backdropUrl ? '🎨 Regenerate Map Backdrop' : '🎨 Generate Map Backdrop';
+            bgBtn.addEventListener('click', onGenerateBackdrop);
+            mapCard.append(bgBtn);
+        }
         container.append(mapCard);
 
         // 2. Tap-Node Travel Preview Card

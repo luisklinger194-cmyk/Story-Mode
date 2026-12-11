@@ -105,10 +105,11 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
     scrollTarget.addEventListener('scroll', onScroll, { passive: true });
 
     /**
-     * Renders current campaign state into the 4 HUD pills.
+     * Renders current campaign state and optional live cache telemetry into the 4 HUD pills.
      * @param {Record<string, any>} campaign
+     * @param {Record<string, any> | null} [telemetry]
      */
-    function render(campaign) {
+    function render(campaign, telemetry = null) {
         const status = evaluateJurisdictionStatus(campaign);
         lawDot.className = `stam-dot stam-dot-${status.hudTone}`;
         locLabel.textContent = status.node?.name ?? 'Unknown';
@@ -129,6 +130,17 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
         const day = campaign?.calendar?.day ?? 1;
         calSpan.textContent = `Day ${day}`;
         conflictDot.style.display = hasUrgentConflict(campaign) ? 'inline-block' : 'none';
+
+        if (telemetry?.driftDetected) {
+            menuBtn.textContent = '⚠';
+            menuBtn.title = 'Cache Prefix Drift Detected! Open Codex -> Chronicle';
+        } else if (typeof telemetry?.estimatedCacheHitPercent === 'number') {
+            menuBtn.textContent = `${telemetry.estimatedCacheHitPercent}%`;
+            menuBtn.title = `Prompt Cache ~${telemetry.estimatedCacheHitPercent}% (${telemetry.turnsUntilFlush} turns until flush)`;
+        } else {
+            menuBtn.textContent = '☰';
+            menuBtn.title = 'Campaign saves, cache telemetry & settings';
+        }
     }
 
     /**
