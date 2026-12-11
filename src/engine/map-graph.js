@@ -4,7 +4,9 @@
  * travel preview with destination law/contraband inspection, and travel resolution.
  */
 
+import { tickConditions } from './conditions.js';
 import { evaluateContraband } from './inventory.js';
+import { moveCompanionsTo } from './party.js';
 
 const VALID_DISCOVERY = new Set(['unexplored', 'rumored', 'discovered', 'cleared']);
 const VALID_STATUS = new Set(['normal', 'besieged', 'ruined', 'blockaded']);
@@ -289,8 +291,15 @@ export function resolveTravel(campaign, targetNodeId) {
 
     const calResult = advanceTravelCalendar(next.calendar, preview.route.totalHours);
     next.calendar = calResult.calendar;
+    moveCompanionsTo(next, targetNodeId);
+    const ticked = tickConditions(next.player.conditions ?? [], preview.route.totalHours, next.player.resources);
+    next.player.conditions = ticked.conditions;
 
-    const travelNote = `Traveled from ${preview.originNode?.name ?? 'origin'} to ${destNode.name} (${preview.route.totalHours}h${preview.borderCrossed ? ', border crossing' : ''}).`;
+    const effects = [
+        ticked.hpChange ? `${ticked.hpChange > 0 ? '+' : ''}${ticked.hpChange} HP from effects` : '',
+        ticked.expired.length ? `ended: ${ticked.expired.join(', ')}` : '',
+    ].filter(Boolean);
+    const travelNote = `Traveled from ${preview.originNode?.name ?? 'origin'} to ${destNode.name} (${preview.route.totalHours}h${preview.borderCrossed ? ', border crossing' : ''}${effects.length ? `; ${effects.join('; ')}` : ''}).`;
     next.memory.volatileDeltas.push({
         kind: 'travel',
         fromNodeId: preview.originNode?.id ?? null,

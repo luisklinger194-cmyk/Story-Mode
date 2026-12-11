@@ -177,6 +177,23 @@ export function createSTBridge(adapterOverride = null) {
             return typeof ctx?.chatId === 'string' ? ctx.chatId : null;
         },
 
+        /**
+         * Enabled members of the active group chat, or an empty list outside group chats.
+         * @returns {Array<{ name: string, avatar: string }>}
+         */
+        getGroupMembers() {
+            const ctx = resolveLiveSTContext();
+            if (!ctx?.groupId || !Array.isArray(ctx.groups) || !Array.isArray(ctx.characters)) return [];
+            const group = ctx.groups.find((g) => String(g?.id) === String(ctx.groupId));
+            if (!group || !Array.isArray(group.members)) return [];
+            const disabled = new Set(Array.isArray(group.disabled_members) ? group.disabled_members : []);
+            return group.members
+                .filter((avatar) => !disabled.has(avatar))
+                .map((avatar) => ctx.characters.find((c) => c?.avatar === avatar))
+                .filter((c) => c && typeof c.name === 'string' && c.name.trim())
+                .map((c) => ({ name: c.name.trim(), avatar: String(c.avatar) }));
+        },
+
         getMainApi() {
             const ctx = resolveLiveSTContext();
             return typeof ctx?.mainApi === 'string' ? ctx.mainApi : 'openai';

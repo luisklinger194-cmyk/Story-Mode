@@ -4,8 +4,11 @@
  * exposes resource adjusters, Play Mode toggle, and launches the 3-Way Persona Wizard.
  */
 
+import { resolvePlayerCheck } from '../../engine/conditions.js';
 import { getProgressionStrategy } from '../../engine/progression/index.js';
 import { computeLevelBonus, simpleLevelStrategy } from '../../engine/progression/simple-level.js';
+import { combatCard } from './character-combat.js';
+import { renderCharacterExtras } from './character-extras.js';
 import { renderPowerScalingSection, renderStatSkillSection } from './character-modes.js';
 
 /**
@@ -17,10 +20,12 @@ import { renderPowerScalingSection, renderStatSkillSection } from './character-m
  * @param {(opts: Record<string, any>) => void} deps.onToast
  * @param {(roll: Record<string, any>) => void} deps.onStageRoll
  * @param {() => void} [deps.onOpenPersonaWizard]
+ * @param {(kind: 'short' | 'long') => Promise<string | null>} [deps.onRest]
+ * @param {Array<{ name: string }>} [deps.groupMembers]
  */
 export function renderCharacterTab(
     container,
-    { campaign, store, onToast, onStageRoll, onOpenPersonaWizard },
+    { campaign, store, onToast, onStageRoll, onOpenPersonaWizard, onRest, groupMembers },
 ) {
     container.replaceChildren();
     const player = campaign.player;
@@ -154,14 +159,18 @@ export function renderCharacterTab(
         });
     });
     container.append(resCard);
+    container.append(combatCard({ campaign, store, onToast, onStageRoll }));
+    const renderTail = () => renderCharacterExtras(container, { campaign, store, onToast, onStageRoll, onRest, groupMembers });
 
     // 3. Mode-Specific Progression Sheet
     if (campaign.progressionMode === 'power_scaling') {
         renderPowerScalingSection(container, { campaign, store, onToast, onStageRoll });
+        renderTail();
         return;
     }
     if (campaign.progressionMode === 'stat_skill') {
         renderStatSkillSection(container, { campaign, store, onToast, onStageRoll });
+        renderTail();
         return;
     }
 
@@ -217,7 +226,7 @@ export function renderCharacterTab(
         traitBtn.className = 'stam-btn';
         traitBtn.textContent = `🎲 ${trait}`;
         traitBtn.addEventListener('click', () => {
-            const check = simpleLevelStrategy.resolveCheck(player, {
+            const check = resolvePlayerCheck(simpleLevelStrategy, player, {
                 label: `${trait} Check`,
                 traitName: trait,
                 dc: 13,
@@ -251,4 +260,5 @@ export function renderCharacterTab(
     });
     traitsCard.append(addRow);
     container.append(traitsCard);
+    renderTail();
 }

@@ -119,6 +119,11 @@ export function createMockSTAdapter(options = {}) {
         getCurrentChatId() {
             return currentChatId;
         },
+        /** Tests set `adapter.groupMembers` to simulate a group chat. */
+        groupMembers: [],
+        getGroupMembers() {
+            return this.groupMembers;
+        },
         getChatMessages() {
             return currentChatId ? ensureChat(currentChatId).messages : [];
         },

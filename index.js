@@ -11,6 +11,7 @@ import { createSTBridge, EXTENSION_KEY, PROMPT_TYPES, ST_EVENTS } from './src/st
 import { createCampaignStore } from './src/state/store.js';
 import { createActionStripController } from './src/ui/action-strip.js';
 import { createBottomSheetController } from './src/ui/bottom-sheet.js';
+import { stageSummary } from './src/ui/dom.js';
 import { createHudController, renderEventChip } from './src/ui/hud.js';
 import { renderSettingsLauncher } from './src/ui/settings-launcher.js';
 import { createBagTabRenderer } from './src/ui/tabs/bag-tab.js';
@@ -172,6 +173,8 @@ export function initAdventureMode(options = {}) {
                         onToast: showToast,
                         onStageRoll: (roll) => store.setPendingRoll(roll),
                         onOpenPersonaWizard: () => openWizard('persona'),
+                        onRest: (kind) => actions.handleRest(campaign.campaignId, kind),
+                        groupMembers: bridge.getGroupMembers?.() ?? [],
                     });
                 } else if (tabId === 'bag') {
                     renderBagTab(contentEl, {
@@ -179,10 +182,13 @@ export function initAdventureMode(options = {}) {
                         store,
                         onReferenceInChat: (text) => bridge.setChatInput(text, false),
                         onToast: showToast,
+                        onTrade: (summary) => stageSummary(store, (roll) => store.setPendingRoll(roll), summary),
                     });
                 } else if (tabId === 'world') {
                     renderWorldTab(contentEl, {
                         campaign,
+                        store,
+                        onToast: showToast,
                         onTravel: (nodeId) => void actions.handleTravelToNode(campaign.campaignId, nodeId),
                         onTickConflict: (cId) => void actions.handleTickConflict(campaign.campaignId, cId),
                         onAdvanceDays: (days) => void actions.handleAdvanceDays(campaign.campaignId, days),

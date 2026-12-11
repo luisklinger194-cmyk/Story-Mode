@@ -15,6 +15,7 @@ import {
     unequipItem,
 } from '../../engine/inventory.js';
 import { getActiveJurisdiction } from '../../prompt/assembler.js';
+import { renderShopSection } from './bag-shop.js';
 
 const FILTERS = [
     { id: 'all', label: 'All' },
@@ -39,8 +40,9 @@ export function createBagTabRenderer() {
      * @param {ReturnType<import('../../state/store.js').createCampaignStore>} deps.store
      * @param {(text: string) => void} deps.onReferenceInChat
      * @param {(opts: Record<string, any>) => void} deps.onToast
+     * @param {(summary: string) => void} [deps.onTrade]
      */
-    return function renderBagTab(container, { campaign, store, onReferenceInChat, onToast }) {
+    return function renderBagTab(container, { campaign, store, onReferenceInChat, onToast, onTrade }) {
         container.replaceChildren();
         const inv = campaign.player.inventory;
         const enc = getEncumbrance(inv);
@@ -296,5 +298,7 @@ export function createBagTabRenderer() {
             }
             container.append(card);
         }
+
+        renderShopSection(container, { campaign, store, onToast, onTrade });
     };
 }

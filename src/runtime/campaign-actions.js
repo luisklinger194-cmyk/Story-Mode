@@ -3,9 +3,11 @@
  * checkpoints with undo-registry clearing, and optional media generation hooks).
  */
 
+import { applyRest } from '../engine/conditions.js';
 import { processDueConflictTicks, tickConflictClock } from '../engine/conflicts.js';
 import { getNode, resolveTravel } from '../engine/map-graph.js';
 import { requestMapBackdrop, requestNpcPortrait } from '../prompt/media.js';
+import { advanceCalendar } from '../prompt/sidecar.js';
 import {
     createCheckpoint,
     forkCampaignFromCheckpoint,
@@ -79,6 +81,32 @@ export function createCampaignActions({
             } else {
                 showToast({ message: `Advanced to Day ${nextDay}.`, tone: 'info' });
             }
+        },
+
+        /**
+         * Rests, advances the clock and lets faction clocks tick for any day that passed.
+         * Returns the summary so the caller can queue it for the narrator.
+         * @param {string} campaignId
+         * @param {'short' | 'long'} kind
+         * @returns {Promise<string | null>}
+         */
+        async handleRest(campaignId, kind) {
+            const campaign = store.getCampaign(campaignId);
+            if (!campaign) return null;
+            if (campaign.world?.encounter) {
+                showToast({ message: 'You cannot rest during a fight.', tone: 'warn' });
+                return null;
+            }
+            const rest = applyRest(campaign.player, kind);
+            const next = structuredClone(campaign);
+            next.player = rest.player;
+            const prevDay = next.calendar.day;
+            next.calendar = advanceCalendar(next.calendar, rest.hours);
+            const ticks = processDueConflictTicks(next, prevDay, next.calendar.day);
+            store.updateCampaign(campaignId, () => ticks.updatedCampaign);
+            showToast({ message: rest.summary, tone: 'ok' });
+            if (ticks.tickedConflicts.length > 0) await turnController.runEpochFlush(campaignId, 'faction_turn');
+            return rest.summary;
         },
 
         handleSaveCheckpoint(campaignId) {

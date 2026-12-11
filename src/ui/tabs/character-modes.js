@@ -3,6 +3,7 @@
  * and `stat_skill` (keeps character-tab.js cleanly modular and under 350 lines).
  */
 
+import { resolvePlayerCheck } from '../../engine/conditions.js';
 import { getTierLabel, powerScalingStrategy } from '../../engine/progression/power-scaling.js';
 import { computeAttributeModifier, statSkillStrategy } from '../../engine/progression/stat-skill.js';
 
@@ -113,7 +114,8 @@ export function renderPowerScalingSection(container, { campaign, store, onToast,
     quickBtn.className = 'stam-btn';
     quickBtn.textContent = `🎲 Roll Same-Tier Contest (T${prog.trueTier})`;
     quickBtn.addEventListener('click', () => {
-        const res = powerScalingStrategy.resolveCheck(
+        const res = resolvePlayerCheck(
+            powerScalingStrategy,
             player,
             { label: 'Resonance Clash', targetTier: prog.trueTier, dc: 12 },
             { powerSystem: ps },
@@ -262,7 +264,7 @@ export function renderStatSkillSection(container, { campaign, store, onToast, on
         rollBtn.className = 'stam-btn';
         rollBtn.textContent = '🎲 Roll';
         rollBtn.addEventListener('click', () => {
-            const res = statSkillStrategy.resolveCheck(player, { skillId, dc: 13 });
+            const res = resolvePlayerCheck(statSkillStrategy, player, { skillId, dc: 13 });
             onStageRoll(res);
             onToast({ message: res.mechanicalSummary, tone: 'info' });
         });

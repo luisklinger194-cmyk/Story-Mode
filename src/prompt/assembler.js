@@ -9,6 +9,7 @@ import { getEncumbrance } from '../engine/inventory.js';
 import { computeRelationshipBand } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { compareCodePoint } from '../state/constants.js';
+import { buildFeatureTier3Lines } from './feature-tier3.js';
 import {
     canonicalSerialize,
     collectPreservedSystemContext,
@@ -219,6 +220,7 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
         `inventory_load: ${enc.mode === 'weight' ? `${enc.usedWeight}/${enc.maxWeight} wt` : `${enc.usedSlots}/${enc.maxSlots} slots`}${enc.overencumbered ? ' [OVERENCUMBERED]' : ''}`,
         `equipped: ${equipped.length ? equipped.join(', ') : 'None'}`,
         `carried: ${carried.length ? carried.join(', ') : 'Empty'}`,
+        ...buildFeatureTier3Lines(campaign),
     ];
 
     if (presentStandings.length > 0) lines.push(`npc_standings: ${presentStandings.join(' | ')}`);

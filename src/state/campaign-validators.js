@@ -8,6 +8,7 @@ import { powerScalingStrategy } from '../engine/progression/power-scaling.js';
 import { statSkillStrategy } from '../engine/progression/stat-skill.js';
 import { resolveSnapshotWithPool } from './checkpoint-pool.js';
 import { isSafeIdentifier, SEASONS } from './constants.js';
+import { validatePlayerFeatures, validateRollLog, validateWorldFeatures } from './feature-validators.js';
 import {
     clampNumber,
     cleanString,
@@ -88,6 +89,7 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
         }
     }
 
+    const map = validateWorldMap(world.map);
     const rawOrigin = cleanString(player.originPolityId, '', 80);
     const rawSeason = cleanString(cal.season, 'Autumn', 40);
 
@@ -109,7 +111,8 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
             polities: validatePolities(world.polities),
             diplomacy: validateDiplomacy(world.diplomacy),
             conflicts: validateConflicts(world.conflicts),
-            map: validateWorldMap(world.map),
+            map,
+            ...validateWorldFeatures(world, map.nodes),
         },
         player: {
             name: cleanString(player.name, 'Wanderer', 80) || 'Wanderer',
@@ -130,6 +133,7 @@ export function validateCampaignCoreSlice(clean, progressionMode = 'simple_level
                 items,
             },
             bounties,
+            ...validatePlayerFeatures(player, npcs),
         },
         npcs,
     };
@@ -266,6 +270,7 @@ export function validateCampaignState(raw) {
                 cachedTier0: typeof mem.cachedTier0 === 'string' ? mem.cachedTier0 : '',
                 cachedTier1: typeof mem.cachedTier1 === 'string' ? mem.cachedTier1 : '',
                 volatileDeltas: validateVolatileDeltas(mem.volatileDeltas),
+                rollLog: validateRollLog(mem.rollLog),
                 activeCheckpointId: isSafeIdentifier(rawActiveCp) ? rawActiveCp : null,
                 branchName: cleanString(mem.branchName, 'main', 80) || 'main',
                 nextCheckpointSeq: Math.floor(

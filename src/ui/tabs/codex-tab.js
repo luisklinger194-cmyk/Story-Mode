@@ -6,14 +6,15 @@
 import { computeCacheTelemetry } from '../../prompt/telemetry.js';
 import { createCharactersSubTabRenderer } from './codex-characters.js';
 import { createCheckpointsUiRenderer } from './codex-checkpoints.js';
+import { renderQuestsSubTab } from './codex-quests.js';
 import { renderSavesSubTab } from './codex-saves.js';
 import { renderSettingsCard } from './codex-settings.js';
 
 /**
- * Creates a stateful Codex Tab renderer with Characters, Chronicle, and Saves sub-tabs.
+ * Creates a stateful Codex Tab renderer with Characters, Quests, Chronicle, and Saves sub-tabs.
  */
 export function createCodexTabRenderer() {
-    let subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ ('characters');
+    let subTab = /** @type {'characters' | 'quests' | 'chronicle' | 'saves'} */ ('characters');
     /** @type {string | null} */
     let confirmDeleteId = null;
     const renderCharacters = createCharactersSubTabRenderer();
@@ -29,6 +30,7 @@ export function createCodexTabRenderer() {
         switcher.className = 'stam-filter-bar';
         for (const entry of [
             { id: 'characters', label: 'Characters' },
+            { id: 'quests', label: 'Quests' },
             { id: 'chronicle', label: 'Chronicle' },
             { id: 'saves', label: 'Saves & Setup' },
         ]) {
@@ -37,7 +39,7 @@ export function createCodexTabRenderer() {
             btn.className = `stam-filter-btn${subTab === entry.id ? ' stam-btn-active' : ''}`;
             btn.textContent = entry.label;
             btn.addEventListener('click', () => {
-                subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ (entry.id);
+                subTab = /** @type {'characters' | 'quests' | 'chronicle' | 'saves'} */ (entry.id);
                 confirmDeleteId = null;
                 rerender();
             });
@@ -53,6 +55,10 @@ export function createCodexTabRenderer() {
                 onGeneratePortrait: deps.onGeneratePortrait,
                 onRerender: rerender,
             });
+            return;
+        }
+        if (subTab === 'quests') {
+            renderQuestsSubTab(container, { campaign, store, onToast });
             return;
         }
         if (subTab === 'chronicle') {

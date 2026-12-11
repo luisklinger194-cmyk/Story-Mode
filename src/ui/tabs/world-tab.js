@@ -9,6 +9,7 @@ import {
     buildDiplomacyMatrixRows,
     evaluateJurisdictionStatus,
 } from '../../engine/geopolitics.js';
+import { createMapEditorRenderer } from './world-map-editor.js';
 import { createWorldMapRenderer } from './world-svg-map.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -75,8 +76,9 @@ function buildProgressClockSvg(filled, segments, completed) {
  * Creates a stateful World Tab renderer across Map, Factions, Laws, and Conflicts sub-tabs.
  */
 export function createWorldTabRenderer() {
-    let subTab = /** @type {'map' | 'factions' | 'laws' | 'conflicts'} */ ('map');
+    let subTab = /** @type {'map' | 'factions' | 'laws' | 'conflicts' | 'edit'} */ ('map');
     const renderMap = createWorldMapRenderer();
+    const renderEditor = createMapEditorRenderer();
 
     /**
      * @param {HTMLElement} container
@@ -85,11 +87,12 @@ export function createWorldTabRenderer() {
      * @param {(nodeId: string) => void} deps.onTravel
      * @param {(conflictId: string) => void} deps.onTickConflict
      * @param {(days: number) => void} deps.onAdvanceDays
+     * @param {() => void} [deps.onGenerateBackdrop]
+     * @param {Record<string, any>} [deps.store] Enables the Edit map sub-tab.
+     * @param {(opts: Record<string, any>) => void} [deps.onToast]
      */
-    return function renderWorldTab(
-        container,
-        { campaign, onTravel, onTickConflict, onAdvanceDays, onGenerateBackdrop },
-    ) {
+    return function renderWorldTab(container, deps) {
+        const { campaign, onTravel, onTickConflict, onAdvanceDays, onGenerateBackdrop } = deps;
         container.replaceChildren();
 
         const switcher = document.createElement('div');
@@ -99,20 +102,15 @@ export function createWorldTabRenderer() {
             { id: 'factions', label: 'Factions' },
             { id: 'laws', label: 'Laws' },
             { id: 'conflicts', label: 'Conflicts' },
+            ...(deps.store ? [{ id: 'edit', label: 'Edit map' }] : []),
         ]) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `stam-filter-btn${subTab === entry.id ? ' stam-btn-active' : ''}`;
             btn.textContent = entry.label;
             btn.addEventListener('click', () => {
-                subTab = /** @type {'map' | 'factions' | 'laws' | 'conflicts'} */ (entry.id);
-                renderWorldTab(container, {
-                    campaign,
-                    onTravel,
-                    onTickConflict,
-                    onAdvanceDays,
-                    onGenerateBackdrop,
-                });
+                subTab = /** @type {'map' | 'factions' | 'laws' | 'conflicts' | 'edit'} */ (entry.id);
+                renderWorldTab(container, deps);
             });
             switcher.append(btn);
         }
@@ -130,6 +128,13 @@ export function createWorldTabRenderer() {
             renderFactionsSubTab(body, campaign);
         } else if (subTab === 'laws') {
             renderLawsSubTab(body, campaign);
+        } else if (subTab === 'edit' && deps.store) {
+            renderEditor(body, {
+                campaign,
+                store: deps.store,
+                onToast: deps.onToast,
+                rerender: () => renderWorldTab(container, { ...deps, campaign: deps.store.getBoundCampaign() ?? campaign }),
+            });
         } else {
             renderConflictsSubTab(body, { campaign, onTickConflict, onAdvanceDays });
         }
