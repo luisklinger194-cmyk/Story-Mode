@@ -53,7 +53,7 @@ export const simpleLevelStrategy = {
             ? config.traits
                   .map((t) => String(t).trim())
                   .filter(Boolean)
-                  .slice(0, 5)
+                  .slice(0, 50)
             : ['Resourceful', 'Keen Instincts', 'Steady Nerve'];
         const required =
             typeof config.milestonesRequired === 'number' && Number.isFinite(config.milestonesRequired)

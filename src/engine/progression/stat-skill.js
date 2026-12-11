@@ -4,7 +4,20 @@
  * advancing via usage ticks or training. Resolution: d20 + attrMod + skillLevel + gearMod vs DC.
  */
 
+import { isSafeIdentifier } from '../../state/constants.js';
 import { formatSuccessTier, rollCheck } from '../dice.js';
+
+/**
+ * Converts a skillId slug like `lockpicking` or `sleight_of_hand` into a clean display label.
+ * @param {string} skillId
+ * @returns {string}
+ */
+function titleCaseSkillName(skillId) {
+    return String(skillId ?? '')
+        .replace(/[_-]+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase()) || 'Skill';
+}
 
 export const DEFAULT_ATTRIBUTES = Object.freeze({
     STR: 10,
@@ -86,7 +99,7 @@ export const statSkillStrategy = {
                 : DEFAULT_ATTRIBUTES;
         for (const [k, v] of Object.entries(rawAttrs)) {
             const key = String(k).trim().toUpperCase().slice(0, 12);
-            if (!key) continue;
+            if (!isSafeIdentifier(key)) continue;
             attributes[key] =
                 typeof v === 'number' && Number.isFinite(v) ? Math.max(1, Math.min(30, Math.floor(v))) : 10;
         }
@@ -102,18 +115,19 @@ export const statSkillStrategy = {
         for (const [rawId, entry] of Object.entries(rawSkills)) {
             if (!entry || typeof entry !== 'object') continue;
             const id = String(rawId).trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_');
-            if (!id) continue;
+            if (!isSafeIdentifier(id)) continue;
             const level = Math.max(0, Math.min(20, Math.floor(Number(entry.level ?? 0))));
             const attrKey = String(entry.attr ?? firstAttr).trim().toUpperCase();
+            const rawName = typeof entry.name === 'string' ? entry.name.trim().slice(0, 60) : '';
             skills[id] = {
-                name: String(entry.name ?? rawId).trim().slice(0, 60) || id,
+                name: rawName || titleCaseSkillName(id),
                 level,
                 xp: Math.max(0, Math.floor(Number(entry.xp ?? 0))),
                 xpToNext: Math.max(
                     20,
                     Math.floor(Number(entry.xpToNext ?? skillXpForNextLevel(level))),
                 ),
-                attr: attributes[attrKey] !== undefined ? attrKey : firstAttr,
+                attr: Object.hasOwn(attributes, attrKey) ? attrKey : firstAttr,
             };
         }
 
@@ -152,29 +166,23 @@ export const statSkillStrategy = {
         const attrs = prog.attributes ?? DEFAULT_ATTRIBUTES;
         const skills = prog.skills ?? {};
 
-        const requestedSkillId = checkRequest.skillId
-            ? String(checkRequest.skillId).trim().toLowerCase()
-            : null;
-        const skill = requestedSkillId ? (skills[requestedSkillId] ?? null) : null;
-        const attrKey = String(
-            checkRequest.attr ?? skill?.attr ?? Object.keys(attrs)[0] ?? 'STR',
-        ).toUpperCase();
-        const attrScore = attrs[attrKey] ?? 10;
+        const rawReqSkill = checkRequest.skillId ? String(checkRequest.skillId).trim().toLowerCase() : null;
+        const requestedSkillId = rawReqSkill && isSafeIdentifier(rawReqSkill) ? rawReqSkill : null;
+        const skill = requestedSkillId && Object.hasOwn(skills, requestedSkillId) ? skills[requestedSkillId] : null;
+        const attrKey = String(checkRequest.attr ?? skill?.attr ?? Object.keys(attrs)[0] ?? 'STR').toUpperCase();
+        const attrScore = isSafeIdentifier(attrKey) && Object.hasOwn(attrs, attrKey) ? attrs[attrKey] : 10;
         const attrMod = computeAttributeModifier(attrScore);
         const skillLevel = skill ? Math.max(0, Math.floor(skill.level ?? 0)) : 0;
-        const gearBonus =
-            typeof checkRequest.gearBonus === 'number' && Number.isFinite(checkRequest.gearBonus)
-                ? Math.trunc(checkRequest.gearBonus)
-                : 0;
+        const gearBonus = typeof checkRequest.gearBonus === 'number' && Number.isFinite(checkRequest.gearBonus)
+            ? Math.trunc(checkRequest.gearBonus)
+            : 0;
         const totalModifier = attrMod + skillLevel + gearBonus;
-        const dc =
-            typeof checkRequest.dc === 'number' && Number.isFinite(checkRequest.dc)
-                ? Math.trunc(checkRequest.dc)
-                : 12;
+        const dc = typeof checkRequest.dc === 'number' && Number.isFinite(checkRequest.dc)
+            ? Math.trunc(checkRequest.dc)
+            : 12;
 
-        const label =
-            String(checkRequest.label ?? '').trim() ||
-            (skill ? `${skill.name} (${attrKey})` : `${attrKey} Check`);
+        const label = String(checkRequest.label ?? '').trim()
+            || (skill ? `${skill.name} (${attrKey})` : `${attrKey} Check`);
 
         const result = rollCheck({
             label,
@@ -190,13 +198,8 @@ export const statSkillStrategy = {
             rollDetails: {
                 ...result,
                 components: {
-                    attrKey,
-                    attrScore,
-                    attrMod,
-                    skillId: requestedSkillId,
-                    skillName: skill?.name ?? null,
-                    skillLevel,
-                    gearBonus,
+                    attrKey, attrScore, attrMod,
+                    skillId: requestedSkillId, skillName: skill?.name ?? null, skillLevel, gearBonus,
                 },
             },
             mechanicalSummary: `${label}: ${result.roll.breakdown} vs DC ${dc} -> ${formatSuccessTier(result.successTier)}`,
@@ -220,7 +223,6 @@ export const statSkillStrategy = {
         /** @type {string[]} */
         const notifications = [];
 
-        // 1. Main XP & Main Level advancement
         const xpGain =
             (typeof delta.mainXpDelta === 'number' ? Math.max(0, Math.floor(delta.mainXpDelta)) : 0) +
             (typeof delta.xpDelta === 'number' ? Math.max(0, Math.floor(delta.xpDelta)) : 0);
@@ -248,27 +250,26 @@ export const statSkillStrategy = {
             }
         }
 
-        // 2. Independent Skill usage ticks / XP leveling
         if (Array.isArray(delta.skillTicks)) {
             const fallbackAttr = Object.keys(prog.attributes)[0] ?? 'STR';
             for (const tick of delta.skillTicks) {
                 const skillId = String(tick?.skillId ?? '').trim().toLowerCase().replace(/[^a-z0-9_]+/g, '_');
-                if (!skillId) continue;
-                if (!prog.skills[skillId]) {
+                if (!isSafeIdentifier(skillId)) continue;
+                if (!Object.hasOwn(prog.skills, skillId)) {
                     const attrKey = String(tick.attr ?? fallbackAttr).toUpperCase();
+                    const rawName = typeof tick.name === 'string' ? tick.name.trim().slice(0, 60) : '';
                     prog.skills[skillId] = {
-                        name: String(tick.name ?? skillId).trim().slice(0, 60),
+                        name: rawName || titleCaseSkillName(skillId),
                         level: 0,
                         xp: 0,
                         xpToNext: skillXpForNextLevel(0),
-                        attr: prog.attributes[attrKey] !== undefined ? attrKey : fallbackAttr,
+                        attr: Object.hasOwn(prog.attributes, attrKey) ? attrKey : fallbackAttr,
                     };
                 }
                 const skill = prog.skills[skillId];
-                const gain =
-                    typeof tick.xp === 'number' && tick.xp > 0
-                        ? Math.floor(tick.xp)
-                        : Math.max(1, Math.floor(Number(tick.ticks ?? 1))) * 25;
+                const gain = typeof tick.xp === 'number' && tick.xp > 0
+                    ? Math.floor(tick.xp)
+                    : Math.max(1, Math.floor(Number(tick.ticks ?? 1))) * 25;
                 skill.xp += gain;
                 let skillLevels = 0;
                 while (skill.xp >= skill.xpToNext && skill.level < 20) {
@@ -277,20 +278,17 @@ export const statSkillStrategy = {
                     skill.xpToNext = skillXpForNextLevel(skill.level);
                     skillLevels += 1;
                 }
-                if (skillLevels > 0) {
-                    notifications.push(`${skill.name} Lv.${skill.level} (+${skillLevels})`);
-                } else {
-                    notifications.push(`${skill.name} +${gain} XP`);
-                }
+                notifications.push(
+                    skillLevels > 0 ? `${skill.name} Lv.${skill.level} (+${skillLevels})` : `${skill.name} +${gain} XP`,
+                );
             }
         }
 
-        // 3. Attribute point allocation
         if (delta.allocateAttribute && typeof delta.allocateAttribute === 'object') {
             const attrKey = String(delta.allocateAttribute.attr ?? '').toUpperCase();
             const amount = Math.max(1, Math.floor(Number(delta.allocateAttribute.delta ?? 1)));
             const spend = delta.allocateAttribute.spendPoint !== false;
-            if (prog.attributes[attrKey] !== undefined) {
+            if (isSafeIdentifier(attrKey) && Object.hasOwn(prog.attributes, attrKey)) {
                 if (!spend || (prog.unspentAttributePoints ?? 0) >= amount) {
                     prog.attributes[attrKey] = Math.min(30, prog.attributes[attrKey] + amount);
                     if (spend) prog.unspentAttributePoints -= amount;

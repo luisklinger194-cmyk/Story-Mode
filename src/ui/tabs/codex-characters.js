@@ -64,18 +64,26 @@ export function createCharactersSubTabRenderer() {
             form.append(nameIn, roleIn, factIn, saveBtn);
             form.addEventListener('submit', (e) => {
                 e.preventDefault();
-                const book = createNpcMemoryBook({
+                const draftBook = createNpcMemoryBook({
                     name: nameIn.value.trim(),
                     role: roleIn.value.trim(),
                     currentNodeId: campaign.world?.map?.currentNodeId ?? null,
                     knownFacts: factIn.value.trim() ? [factIn.value.trim()] : [],
                 });
+                let uniqueId = draftBook.npcId;
+                const existingNpcs = campaign.npcs ?? {};
+                let suffix = 2;
+                while (Object.hasOwn(existingNpcs, uniqueId)) {
+                    uniqueId = `${draftBook.npcId}_${suffix}`;
+                    suffix += 1;
+                }
+                draftBook.npcId = uniqueId;
                 store.updateCampaign(campaign.campaignId, (d) => {
-                    d.npcs[book.npcId] = book;
+                    d.npcs[draftBook.npcId] = draftBook;
                 });
                 addNpcOpen = false;
-                selectedNpcId = book.npcId;
-                onToast({ message: `Added NPC Memory Book: ${book.name}`, tone: 'ok' });
+                selectedNpcId = draftBook.npcId;
+                onToast({ message: `Added NPC Memory Book: ${draftBook.name}`, tone: 'ok' });
             });
             container.append(form);
         }

@@ -3,6 +3,7 @@
  * Manages sorted-pair diplomacy keys, polity stats, statute imposition/repeal, and player heat/contraband status.
  */
 
+import { compareCodePoint } from '../state/constants.js';
 import { evaluateContraband } from './inventory.js';
 import { getNode } from './map-graph.js';
 
@@ -11,6 +12,7 @@ const VALID_SEVERITIES = new Set(['fine', 'confiscation', 'imprisonment', 'execu
 
 /**
  * Builds the canonical sorted pair key `"polA::polB"` for the Diplomacy Matrix (SPEC §3.3).
+ * Uses code-point ordering so keys are identical across all browser locales (B15).
  * @param {string} polA
  * @param {string} polB
  * @returns {string}
@@ -18,7 +20,7 @@ const VALID_SEVERITIES = new Set(['fine', 'confiscation', 'imprisonment', 'execu
 export function diplomacyKey(polA, polB) {
     const a = String(polA ?? '').trim();
     const b = String(polB ?? '').trim();
-    return a.localeCompare(b) <= 0 ? `${a}::${b}` : `${b}::${a}`;
+    return compareCodePoint(a, b) <= 0 ? `${a}::${b}` : `${b}::${a}`;
 }
 
 /**

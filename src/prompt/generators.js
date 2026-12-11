@@ -1,10 +1,11 @@
 /**
  * @fileoverview Validated AI & Offline Generators for World Seed, Power System, Polities/Conflicts,
- * Map Graph, Cast Memory Books, and 3-Way Player Persona Creator (SPEC §3.2, §5.3, AGENTS.md #6).
+ * Cast Memory Books, and 3-Way Player Persona Creator (SPEC §3.2, §5.3, AGENTS.md #6).
  */
 
 import { createNpcMemoryBook } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
+import { isSafeIdentifier } from '../state/constants.js';
 import {
     clampNumber,
     cleanString,
@@ -15,8 +16,12 @@ import {
     validatePowerSystem,
 } from '../state/validators.js';
 
+export const DEFAULT_GENERATOR_TIMEOUT_MS = 45000;
+export const DEFAULT_GENERATOR_MAX_TOKENS = 2560;
+
 /**
- * Shared timeout-guarded JSON generator wrapper. NEVER throws or blindly merges raw LLM output.
+ * Shared timeout-guarded JSON generator wrapper with generous token & timeout budgets (I3).
+ * NEVER throws or blindly merges raw LLM output.
  * @template T
  * @param {Object} params
  * @param {string} params.systemPrompt
@@ -24,6 +29,7 @@ import {
  * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
  * @param {(parsed: any) => { ok: true, value: T } | { ok: false, errors: string[] }} params.validate
  * @param {number} [params.timeoutMs]
+ * @param {number} [params.maxTokens]
  * @param {string} [params.connectionProfile]
  * @returns {Promise<{ ok: true, data: T } | { ok: false, error: string }>}
  */
@@ -32,7 +38,8 @@ async function runJsonGenerator({
     userPrompt,
     generateRaw,
     validate,
-    timeoutMs = 20000,
+    timeoutMs = DEFAULT_GENERATOR_TIMEOUT_MS,
+    maxTokens = DEFAULT_GENERATOR_MAX_TOKENS,
     connectionProfile = '',
 }) {
     if (typeof generateRaw !== 'function') {
@@ -54,6 +61,7 @@ async function runJsonGenerator({
                 prompt: userPrompt,
                 systemPrompt,
                 connectionProfile: connectionProfile || undefined,
+                maxTokens,
                 signal: controller?.signal,
             }),
             timeoutPromise,
@@ -70,22 +78,14 @@ async function runJsonGenerator({
     }
 }
 
-/**
- * Step 1 Generator: World Seed (title, genre, tone, summary).
- * @param {Object} params
- * @param {string} [params.genre]
- * @param {string} [params.tone]
- * @param {string} [params.userPrompt]
- * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
- * @param {number} [params.timeoutMs]
- * @param {string} [params.connectionProfile]
- */
+/** Step 1 Generator: World Seed (title, genre, tone, summary). */
 export async function generateWorldSeed({
     genre = 'Dark Fantasy',
     tone = 'Gritty Political',
     userPrompt = '',
     generateRaw,
     timeoutMs,
+    maxTokens,
     connectionProfile,
 }) {
     return runJsonGenerator({
@@ -94,6 +94,7 @@ export async function generateWorldSeed({
         userPrompt: `Genre: ${genre}\nTone: ${tone}\nConcept: ${userPrompt || 'Original compelling adventure setting.'}`,
         generateRaw,
         timeoutMs,
+        maxTokens,
         connectionProfile,
         validate(raw) {
             if (!isPlainObject(raw)) return { ok: false, errors: ['World seed must be an object.'] };
@@ -114,20 +115,13 @@ export async function generateWorldSeed({
     });
 }
 
-/**
- * Step 2 Generator: Standalone AI Power System Framework (SPEC §3.2).
- * @param {Object} params
- * @param {Record<string, any>} params.worldSeed
- * @param {string} [params.userPrompt]
- * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
- * @param {number} [params.timeoutMs]
- * @param {string} [params.connectionProfile]
- */
+/** Step 2 Generator: Standalone AI Power System Framework (SPEC §3.2). */
 export async function generatePowerSystem({
     worldSeed,
     userPrompt = '',
     generateRaw,
     timeoutMs,
+    maxTokens,
     connectionProfile,
 }) {
     return runJsonGenerator({
@@ -139,94 +133,88 @@ export async function generatePowerSystem({
         userPrompt: `World: ${JSON.stringify(worldSeed)}\nUser Guidance: ${userPrompt || 'Create 4 distinct tiers with clear drawbacks and 1-2 legality tags.'}`,
         generateRaw,
         timeoutMs,
+        maxTokens,
         connectionProfile,
         validate: validatePowerSystem,
     });
 }
 
-/**
- * Step 3 Generator: Polities, Laws & Initial Conflict Clocks.
- * @param {Object} params
- * @param {Record<string, any>} params.worldSeed
- * @param {Record<string, any>} [params.powerSystem]
- * @param {string} [params.userPrompt]
- * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
- * @param {number} [params.timeoutMs]
- * @param {string} [params.connectionProfile]
- */
+/** Step 3 Generator: Polities, Laws & Initial Conflict Clocks. */
 export async function generatePolitiesAndConflicts({
     worldSeed,
     powerSystem = {},
     userPrompt = '',
     generateRaw,
     timeoutMs,
+    maxTokens,
     connectionProfile,
 }) {
     return runJsonGenerator({
         systemPrompt: [
             'Generate 2-3 rival polities with laws and 1-2 active conflict clocks.',
-            'Return ONLY valid JSON: { "polities": [{ "id": "pol_01", "name": string, "type": "kingdom|empire|republic|city_state|guild|cult|rebel", "politicalSystem": string, "stability": 0-100, "resources": 0-100, "laws": [{ "id": "law_01", "category": "magic|weapons|contraband|speech|caste|taxation", "tag": string, "title": string, "severity": "fine|confiscation|imprisonment|execution", "summary": string }] }], "conflicts": [{ "id": "conf_01", "title": string, "type": string, "aggressorId": string, "defenderId": string, "segments": 6, "filled": 1 }] }.',
+            'Return ONLY valid JSON: { "polities": [{ "id": "pol_01", "name": string, "type": "kingdom|empire|republic|city_state|guild|cult|rebel", "politicalSystem": string, "stability": 0-100, "resources": 0-100, "laws": [{ "id": "law_01", "category": "magic|weapons|contraband|speech|caste|taxation", "tag": string, "title": string, "severity": "fine|confiscation|imprisonment|execution", "summary": string }] }], "conflicts": [{ "id": "conf_01", "title": string, "type": string, "aggressorPolityId": string, "defenderPolityId": string, "segments": 6, "filled": 1 }] }.',
         ].join('\n'),
         userPrompt: `World: ${JSON.stringify(worldSeed)}\nPowerSystem: ${JSON.stringify(powerSystem)}\nNotes: ${userPrompt || 'Tie at least one law to powerSystem legalityTags if present.'}`,
         generateRaw,
         timeoutMs,
+        maxTokens: maxTokens ?? 3072,
         connectionProfile,
         validate(raw) {
             if (!isPlainObject(raw) || !Array.isArray(raw.polities) || raw.polities.length === 0) {
                 return { ok: false, errors: ['Polities generator must return a non-empty polities array.'] };
             }
             const clean = sanitizeJsonValue(raw);
-            const polities = clean.polities.filter(isPlainObject).slice(0, 6).map((p, idx) => ({
-                id: cleanString(p.id, `pol_0${idx + 1}`, 60) || `pol_0${idx + 1}`,
-                name: cleanString(p.name, `Polity ${idx + 1}`, 80) || `Polity ${idx + 1}`,
-                type: cleanString(p.type, 'kingdom', 30) || 'kingdom',
-                politicalSystem: cleanString(p.politicalSystem, 'Council', 120),
-                stability: Math.floor(clampNumber(p.stability, 60, 0, 100)),
-                resources: Math.floor(clampNumber(p.resources, 60, 0, 100)),
-                capitalNodeId: null,
-                laws: Array.isArray(p.laws)
-                    ? p.laws.filter(isPlainObject).slice(0, 6).map((l, lIdx) => ({
-                          id: cleanString(l.id, `law_${idx + 1}_${lIdx + 1}`, 60),
-                          category: cleanString(l.category, 'contraband', 30),
-                          tag: cleanString(l.tag, 'contraband', 60),
-                          title: cleanString(l.title, 'Local Statute', 100),
-                          severity: ['fine', 'confiscation', 'imprisonment', 'execution'].includes(l.severity)
-                              ? l.severity
-                              : 'fine',
-                          summary: cleanString(l.summary, '', 200),
-                      }))
-                    : [],
-            }));
+            const polities = clean.polities.filter(isPlainObject).slice(0, 6).map((p, idx) => {
+                const rawId = cleanString(p.id, '', 60);
+                return {
+                    id: isSafeIdentifier(rawId) ? rawId : `pol_0${idx + 1}`,
+                    name: cleanString(p.name, `Polity ${idx + 1}`, 80) || `Polity ${idx + 1}`,
+                    type: cleanString(p.type, 'kingdom', 30) || 'kingdom',
+                    politicalSystem: cleanString(p.politicalSystem, 'Council', 120),
+                    stability: Math.floor(clampNumber(p.stability, 60, 0, 100)),
+                    resources: Math.floor(clampNumber(p.resources, 60, 0, 100)),
+                    capitalNodeId: null,
+                    laws: Array.isArray(p.laws)
+                        ? p.laws.filter(isPlainObject).slice(0, 6).map((l, lIdx) => ({
+                              id: cleanString(l.id, `law_${idx + 1}_${lIdx + 1}`, 60),
+                              category: cleanString(l.category, 'contraband', 30),
+                              tag: cleanString(l.tag, 'contraband', 60),
+                              title: cleanString(l.title, 'Local Statute', 100),
+                              severity: ['fine', 'confiscation', 'imprisonment', 'execution'].includes(l.severity)
+                                  ? l.severity
+                                  : 'fine',
+                              summary: cleanString(l.summary, '', 200),
+                          }))
+                        : [],
+                };
+            });
             const conflicts = Array.isArray(clean.conflicts)
-                ? clean.conflicts.filter(isPlainObject).slice(0, 4).map((c, idx) => ({
-                      id: cleanString(c.id, `conf_0${idx + 1}`, 60) || `conf_0${idx + 1}`,
-                      title: cleanString(c.title, 'Border Tension', 100) || 'Border Tension',
-                      type: cleanString(c.type, 'border_war', 40),
-                      aggressorId: cleanString(c.aggressorId, polities[0]?.id ?? '', 60),
-                      defenderId: cleanString(c.defenderId, polities[1]?.id ?? polities[0]?.id ?? '', 60),
-                      targetNodeId: null,
-                      segments: Math.floor(clampNumber(c.segments, 6, 4, 12)),
-                      filled: Math.floor(clampNumber(c.filled, 1, 0, 11)),
-                      tickIntervalDays: Math.floor(clampNumber(c.tickIntervalDays, 7, 1, 60)),
-                      onCompleteEffects: [],
-                  }))
+                ? clean.conflicts.filter(isPlainObject).slice(0, 4).map((c, idx) => {
+                      const rawId = cleanString(c.id, '', 60);
+                      return {
+                          id: isSafeIdentifier(rawId) ? rawId : `conf_0${idx + 1}`,
+                          title: cleanString(c.title, 'Border Tension', 100) || 'Border Tension',
+                          type: cleanString(c.type, 'border_war', 40),
+                          aggressorPolityId: cleanString(c.aggressorPolityId ?? c.aggressorId, polities[0]?.id ?? '', 60),
+                          defenderPolityId: cleanString(
+                              c.defenderPolityId ?? c.defenderId,
+                              polities[1]?.id ?? polities[0]?.id ?? '',
+                              60,
+                          ),
+                          targetNodeId: null,
+                          segments: Math.floor(clampNumber(c.segments, 6, 4, 12)),
+                          filled: Math.floor(clampNumber(c.filled, 1, 0, 11)),
+                          autoTickIntervalDays: Math.floor(clampNumber(c.autoTickIntervalDays ?? c.tickIntervalDays, 7, 1, 60)),
+                          onCompleteEffects: [],
+                      };
+                  })
                 : [];
             return { ok: true, value: { polities, conflicts } };
         },
     });
 }
 
-/**
- * Step 5 Generator: Cast Memory Books (with asymmetric knownFacts & secretsHeld) + Starting Hook.
- * @param {Object} params
- * @param {Record<string, any>} params.worldSeed
- * @param {Array<Record<string, any>>} [params.polities]
- * @param {string} [params.startingNodeId]
- * @param {string} [params.userPrompt]
- * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
- * @param {number} [params.timeoutMs]
- * @param {string} [params.connectionProfile]
- */
+/** Step 5 Generator: Cast Memory Books (with asymmetric knownFacts & secretsHeld) + Starting Hook. */
 export async function generateCastAndHook({
     worldSeed,
     polities = [],
@@ -234,6 +222,7 @@ export async function generateCastAndHook({
     userPrompt = '',
     generateRaw,
     timeoutMs,
+    maxTokens,
     connectionProfile,
 }) {
     return runJsonGenerator({
@@ -244,6 +233,7 @@ export async function generateCastAndHook({
         userPrompt: `World: ${JSON.stringify(worldSeed)}\nPolities: ${JSON.stringify(polities.map((p) => ({ id: p.id, name: p.name })))}\nNotes: ${userPrompt || 'Include at least one ally and one suspicious official.'}`,
         generateRaw,
         timeoutMs,
+        maxTokens,
         connectionProfile,
         validate(raw) {
             if (!isPlainObject(raw) || !Array.isArray(raw.npcs) || raw.npcs.length === 0) {
@@ -254,7 +244,7 @@ export async function generateCastAndHook({
             const npcs = {};
             for (const entry of clean.npcs.filter(isPlainObject).slice(0, 6)) {
                 const book = createNpcMemoryBook({ ...entry, currentNodeId: startingNodeId });
-                npcs[book.npcId] = book;
+                if (isSafeIdentifier(book.npcId)) npcs[book.npcId] = book;
             }
             return {
                 ok: true,
@@ -267,19 +257,7 @@ export async function generateCastAndHook({
     });
 }
 
-/**
- * 3-Way Persona Generator (supports `auto` and `guided` modes; `manual` edits directly in UI).
- * @param {Object} params
- * @param {'auto' | 'guided'} params.mode
- * @param {Record<string, any>} params.worldSeed
- * @param {Record<string, any>} [params.powerSystem]
- * @param {Array<Record<string, any>>} [params.polities]
- * @param {'simple_level'|'stat_skill'|'power_scaling'} [params.progressionMode]
- * @param {string} [params.userPrompt]
- * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
- * @param {number} [params.timeoutMs]
- * @param {string} [params.connectionProfile]
- */
+/** 3-Way Persona Generator (supports `auto` and `guided` modes; `manual` edits directly in UI). */
 export async function generatePersona({
     mode = 'auto',
     worldSeed,
@@ -289,6 +267,7 @@ export async function generatePersona({
     userPrompt = '',
     generateRaw,
     timeoutMs,
+    maxTokens,
     connectionProfile,
 }) {
     const strategy = getProgressionStrategy(progressionMode);
@@ -307,6 +286,7 @@ export async function generatePersona({
         ].join('\n'),
         generateRaw,
         timeoutMs,
+        maxTokens,
         connectionProfile,
         validate(raw) {
             if (!isPlainObject(raw)) return { ok: false, errors: ['Persona must be a JSON object.'] };
@@ -345,10 +325,7 @@ export async function generatePersona({
     });
 }
 
-/**
- * Offline fallback preset Power System for manual wizard editing without an LLM call.
- * @returns {Record<string, any>}
- */
+/** Offline fallback preset Power System for manual wizard editing without an LLM call. */
 export function createPresetPowerSystem() {
     return {
         id: 'ps_aether_resonance',

@@ -43,6 +43,7 @@ export function createMockSTAdapter(options = {}) {
               { id: 'prof_fast_sidecar', name: 'Fast Sidecar (Flash / Haiku)', api: 'openrouter', model: 'haiku' },
               { id: 'prof_local_8b', name: 'Local Compactor (Llama 8B)', api: 'koboldcpp', model: 'llama-8b' },
           ];
+    let mainApi = typeof options.mainApi === 'string' ? options.mainApi : 'openai';
     let generateImageImpl = options.generateImage ?? null;
 
     const state = {
@@ -72,6 +73,12 @@ export function createMockSTAdapter(options = {}) {
         },
         setGenerateImageImpl(fn) {
             generateImageImpl = fn;
+        },
+        setMainApi(api) {
+            mainApi = String(api || 'openai');
+        },
+        getMainApi() {
+            return mainApi;
         },
         isConnected() {
             return true;
@@ -116,6 +123,8 @@ export function createMockSTAdapter(options = {}) {
             state.generateRawLog.push({
                 connectionProfile: req.connectionProfile ?? '',
                 systemPrompt: req.systemPrompt ?? '',
+                maxTokens: req.maxTokens ?? 1024,
+                hasSignal: Boolean(req.signal),
             });
             return generateRawImpl(req);
         },

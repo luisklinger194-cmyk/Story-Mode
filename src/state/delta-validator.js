@@ -1,8 +1,14 @@
 /**
  * @fileoverview Strict schema validation for untrusted LLM Sidecar Delta Patches (SPEC §4.2).
- * Separated from campaign validators to keep each module cohesive and under 350 lines.
+ * Hardened against prototype-pollution ID values (S1), status drift (B10), empty skill names (B13),
+ * and extreme economy swings (S4).
  */
 
+import {
+    isSafeIdentifier,
+    normalizeNpcStatus,
+    toSafeSlug,
+} from './constants.js';
 import {
     clampNumber,
     cleanString,
@@ -12,6 +18,14 @@ import {
 } from './validators.js';
 
 const INVENTORY_OPS = new Set(['add', 'remove', 'consume', 'equip', 'unequip']);
+
+const RESOURCE_BOUNDS = Object.freeze({
+    hp: [-500, 500],
+    maxHp: [-100, 100],
+    energy: [-500, 500],
+    maxEnergy: [-100, 100],
+    currency: [-2000, 2000],
+});
 
 /**
  * Validates an untrusted LLM Sidecar Delta Patch strictly (SPEC §4.2).
@@ -33,13 +47,13 @@ export function validateSidecarDelta(raw) {
         if (!isPlainObject(clean.resourceDeltas)) {
             errors.push('resourceDeltas must be an object.');
         } else {
-            for (const field of ['hp', 'maxHp', 'energy', 'maxEnergy', 'currency']) {
+            for (const [field, [min, max]] of Object.entries(RESOURCE_BOUNDS)) {
                 if (clean.resourceDeltas[field] !== undefined) {
                     const v = clean.resourceDeltas[field];
                     if (typeof v !== 'number' || !Number.isFinite(v)) {
                         errors.push(`resourceDeltas.${field} must be a finite number.`);
                     } else {
-                        resourceDeltas[field] = clampNumber(v, 0, -10000, 10000);
+                        resourceDeltas[field] = clampNumber(v, 0, min, max);
                     }
                 }
             }
@@ -62,10 +76,11 @@ export function validateSidecarDelta(raw) {
                     if (!itemResult.ok) errors.push(...itemResult.errors);
                     else inventoryOps.push({ op: 'add', item: itemResult.value });
                 } else {
-                    const itemId = cleanString(opEntry.itemId ?? opEntry.id, '', 80);
+                    const rawItemId = cleanString(opEntry.itemId ?? opEntry.id, '', 80);
+                    const itemId = rawItemId && isSafeIdentifier(rawItemId) ? rawItemId : '';
                     const name = cleanString(opEntry.name, '', 120);
                     if (!itemId && !name) {
-                        errors.push(`inventoryOps.${opEntry.op} requires itemId or name.`);
+                        errors.push(`inventoryOps.${opEntry.op} requires a valid itemId or name.`);
                     } else {
                         inventoryOps.push({
                             op: opEntry.op,
@@ -115,22 +130,27 @@ export function validateSidecarDelta(raw) {
                 if (t) progressionOps.removeTrait = t;
             }
             if (typeof p.xpDelta === 'number' && Number.isFinite(p.xpDelta)) {
-                progressionOps.xpDelta = Math.floor(clampNumber(p.xpDelta, 0, 0, 10000));
+                progressionOps.xpDelta = Math.floor(clampNumber(p.xpDelta, 0, 0, 5000));
             }
             if (typeof p.mainXpDelta === 'number' && Number.isFinite(p.mainXpDelta)) {
-                progressionOps.mainXpDelta = Math.floor(clampNumber(p.mainXpDelta, 0, 0, 10000));
+                progressionOps.mainXpDelta = Math.floor(clampNumber(p.mainXpDelta, 0, 0, 5000));
             }
             if (Array.isArray(p.skillTicks)) {
                 progressionOps.skillTicks = p.skillTicks
                     .filter(isPlainObject)
-                    .map((s) => ({
-                        skillId: cleanString(s.skillId, '', 60),
-                        name: cleanString(s.name, '', 60),
-                        attr: cleanString(s.attr, '', 12),
-                        ticks: Math.floor(clampNumber(s.ticks, 1, 1, 10)),
-                        xp: typeof s.xp === 'number' ? Math.floor(clampNumber(s.xp, 0, 0, 5000)) : undefined,
-                    }))
-                    .filter((s) => s.skillId);
+                    .map((s) => {
+                        const rawSkillId = cleanString(s.skillId, '', 60);
+                        const skillId = isSafeIdentifier(rawSkillId) ? rawSkillId.toLowerCase() : '';
+                        const cleanedName = cleanString(s.name, '', 60);
+                        return {
+                            skillId,
+                            name: cleanedName || undefined,
+                            attr: cleanString(s.attr, '', 12) || undefined,
+                            ticks: Math.floor(clampNumber(s.ticks, 1, 1, 10)),
+                            xp: typeof s.xp === 'number' ? Math.floor(clampNumber(s.xp, 0, 0, 5000)) : undefined,
+                        };
+                    })
+                    .filter((s) => isSafeIdentifier(s.skillId));
             }
             if (typeof p.addPerk === 'string' && p.addPerk.trim()) {
                 progressionOps.addPerk = cleanString(p.addPerk, '', 80);
@@ -164,23 +184,27 @@ export function validateSidecarDelta(raw) {
                     errors.push('npcDeltas entry must be an object.');
                     continue;
                 }
-                const npcId = cleanString(entry.npcId, '', 80);
+                const rawNpcId = cleanString(entry.npcId, '', 80);
                 const name = cleanString(entry.name, '', 80);
-                if (!npcId && !name) {
-                    errors.push('npcDeltas entry requires npcId or name.');
+                if (rawNpcId && !isSafeIdentifier(rawNpcId)) {
+                    errors.push(`Rejected unsafe npcId: ${rawNpcId}`);
                     continue;
                 }
+                const resolvedNpcId = rawNpcId || toSafeSlug(name, 'npc_');
+                if (!resolvedNpcId || !isSafeIdentifier(resolvedNpcId)) {
+                    errors.push('npcDeltas entry requires a valid npcId or name.');
+                    continue;
+                }
+                const normalizedStatus = normalizeNpcStatus(entry.newStatus);
                 npcDeltas.push({
-                    npcId:
-                        npcId ||
-                        `npc_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '')}`,
-                    name: name || npcId,
+                    npcId: resolvedNpcId,
+                    name: name || resolvedNpcId,
                     role: cleanString(entry.role, '', 80),
                     trustDelta: clampNumber(entry.trustDelta, 0, -50, 50),
                     fearDelta: clampNumber(entry.fearDelta, 0, -50, 50),
                     affinityDelta: clampNumber(entry.affinityDelta, 0, -50, 50),
                     addedFact: cleanString(entry.addedFact, '', 240),
-                    newStatus: cleanString(entry.newStatus, '', 40),
+                    newStatus: normalizedStatus || '',
                     summary: cleanString(entry.summary, '', 200),
                 });
             }
@@ -199,12 +223,16 @@ export function validateSidecarDelta(raw) {
                     errors.push('lawAndConflictOps.bountyDeltas must be an object.');
                 } else {
                     for (const [polId, delta] of Object.entries(lc.bountyDeltas)) {
+                        if (!isSafeIdentifier(polId)) {
+                            errors.push(`Rejected unsafe polityId in bountyDeltas: ${polId}`);
+                            continue;
+                        }
                         if (typeof delta === 'number' && Number.isFinite(delta)) {
-                            lawAndConflictOps.bountyDeltas[cleanString(polId, '', 80)] = clampNumber(
+                            lawAndConflictOps.bountyDeltas[polId.trim()] = clampNumber(
                                 delta,
                                 0,
-                                -10000,
-                                10000,
+                                -5000,
+                                5000,
                             );
                         } else {
                             errors.push(`Invalid bountyDelta for ${polId}.`);
@@ -217,12 +245,13 @@ export function validateSidecarDelta(raw) {
                     errors.push('lawAndConflictOps.clockTicks must be an array.');
                 } else {
                     for (const tick of lc.clockTicks) {
-                        if (!isPlainObject(tick) || !cleanString(tick.conflictId, '', 80)) {
+                        const conflictId = isPlainObject(tick) ? cleanString(tick.conflictId, '', 80) : '';
+                        if (!isSafeIdentifier(conflictId)) {
                             errors.push('Invalid clockTicks entry.');
                             continue;
                         }
                         lawAndConflictOps.clockTicks.push({
-                            conflictId: cleanString(tick.conflictId, '', 80),
+                            conflictId,
                             delta: Math.floor(clampNumber(tick.delta, 1, -6, 6)),
                             reason: cleanString(tick.reason, '', 160),
                         });

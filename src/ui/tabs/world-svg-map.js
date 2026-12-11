@@ -4,7 +4,8 @@
  * and pre-travel Hours / Danger / Law Changes / Contraband warnings.
  */
 
-import { previewTravel } from '../../engine/map-graph.js';
+import { sanitizeMediaUrl } from '../../state/constants.js';
+import { renderTravelPreviewCard } from './world-travel-card.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const POLITY_COLORS = ['#e0a458', '#6ea8fe', '#4ec98b', '#c084fc', '#f472b6', '#38bdf8'];
@@ -91,10 +92,11 @@ export function createWorldMapRenderer() {
 
         const viewport = document.createElement('div');
         viewport.className = 'stam-map-viewport';
-        if (map.backdropUrl) {
+        const safeBackdrop = sanitizeMediaUrl(map.backdropUrl);
+        if (safeBackdrop) {
             const bgImg = document.createElement('img');
             bgImg.className = 'stam-map-backdrop';
-            bgImg.src = map.backdropUrl;
+            bgImg.src = safeBackdrop;
             bgImg.alt = 'Regional map backdrop';
             viewport.append(bgImg);
         }
@@ -295,87 +297,4 @@ export function createWorldMapRenderer() {
             renderTravelPreviewCard(container, campaign, selectedNodeId, onTravel);
         }
     };
-}
-
-function renderTravelPreviewCard(container, campaign, targetNodeId, onTravel) {
-    const preview = previewTravel(campaign, targetNodeId);
-    if (!preview.targetNode) return;
-    const node = preview.targetNode;
-
-    const card = document.createElement('section');
-    card.className = 'stam-card';
-
-    const head = document.createElement('div');
-    head.className = 'stam-card-header';
-    const titleWrap = document.createElement('div');
-    const title = document.createElement('h3');
-    title.className = 'stam-card-title';
-    title.textContent = node.discovery === 'unexplored' ? 'Unexplored Territory' : node.name;
-    const sub = document.createElement('div');
-    sub.className = 'stam-muted';
-    sub.textContent = [
-        node.region || 'Frontier',
-        preview.destPolity ? preview.destPolity.name : 'Unclaimed',
-        node.status || 'normal',
-    ].join(' · ');
-    titleWrap.append(title, sub);
-
-    const statusBadge = document.createElement('span');
-    statusBadge.className = preview.isCurrent
-        ? 'stam-badge stam-badge-ok'
-        : node.status === 'besieged' || node.status === 'blockaded'
-          ? 'stam-badge stam-badge-danger'
-          : 'stam-badge';
-    statusBadge.textContent = preview.isCurrent ? 'Current' : (node.discovery ?? 'discovered');
-    head.append(titleWrap, statusBadge);
-    card.append(head);
-
-    if (!preview.isCurrent) {
-        const metrics = document.createElement('div');
-        metrics.className = 'stam-roller-row';
-        if (preview.route.reachable) {
-            for (const text of [
-                `⏱ ${preview.route.totalHours}h Travel`,
-                `⚠ Danger ${preview.route.maxDanger}/5`,
-                preview.borderCrossed ? '🛂 Border Crossing' : 'Domestic Route',
-            ]) {
-                const b = document.createElement('span');
-                b.className = 'stam-badge';
-                b.textContent = text;
-                metrics.append(b);
-            }
-        } else {
-            const blocked = document.createElement('span');
-            blocked.className = 'stam-badge stam-badge-danger';
-            blocked.textContent = `✕ ${preview.route.blockedReason}`;
-            metrics.append(blocked);
-        }
-        card.append(metrics);
-
-        if (preview.newlyEnforcedLaws.length > 0) {
-            const lawsLine = document.createElement('div');
-            lawsLine.className = 'stam-muted';
-            lawsLine.textContent = `New laws on arrival: ${preview.newlyEnforcedLaws.map((l) => `${l.title} (${l.severity})`).join(', ')}`;
-            card.append(lawsLine);
-        }
-
-        if (preview.projectedContraband.violations.length > 0) {
-            const warn = document.createElement('div');
-            warn.className = 'stam-badge stam-badge-warn';
-            warn.textContent = `⚠ Contraband risk: ${preview.projectedContraband.violations.map((v) => v.itemName).join(', ')}`;
-            card.append(warn);
-        }
-
-        const travelBtn = document.createElement('button');
-        travelBtn.type = 'button';
-        travelBtn.className = 'stam-btn stam-btn-primary';
-        travelBtn.disabled = !preview.route.reachable;
-        travelBtn.textContent = preview.route.reachable
-            ? `Travel Here (${preview.route.totalHours}h · Epoch Flush)`
-            : 'Route Closed / Blocked';
-        travelBtn.addEventListener('click', () => onTravel(targetNodeId));
-        card.append(travelBtn);
-    }
-
-    container.append(card);
 }

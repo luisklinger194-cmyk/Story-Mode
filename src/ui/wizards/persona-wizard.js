@@ -46,7 +46,8 @@ export function mountPersonaWizard(container, { campaign, store, bridge, onToast
             progressionMode: campaign.progressionMode,
             userPrompt: guidedPrompt,
             generateRaw: (req) => bridge.generateRaw(req),
-            timeoutMs: settings.sidecarTimeoutMs,
+            timeoutMs: settings.generatorTimeoutMs ?? 45000,
+            maxTokens: settings.generatorMaxTokens ?? 2560,
             connectionProfile: settings.generatorConnectionProfile || settings.sidecarConnectionProfile,
         });
         busy = false;

@@ -1,6 +1,6 @@
 /**
  * @fileoverview Compact launcher card rendered inside SillyTavern's #extensions_settings2
- * so users can bind or start a campaign on an otherwise dormant unbound chat.
+ * so users can bind, fork, or start a campaign on an otherwise dormant unbound chat (I2, U1).
  */
 
 /**
@@ -9,8 +9,9 @@
  * @param {Object} deps
  * @param {ReturnType<import('../state/store.js').createCampaignStore>} deps.store
  * @param {() => void} deps.onOpenSaves
+ * @param {(toast: Record<string, any>) => void} [deps.onToast]
  */
-export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves }) {
+export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves, onToast }) {
     if (!settingsRoot) return;
     let card = settingsRoot.querySelector('.stam-settings-launcher');
     if (!card) {
@@ -33,22 +34,46 @@ export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves }) {
     btnRow.className = 'stam-roller-row';
 
     if (!bound) {
+        let creating = false;
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
         startBtn.className = 'stam-btn stam-btn-primary';
         startBtn.textContent = 'Start New Adventure';
         startBtn.addEventListener('click', async () => {
-            await store.createCampaign({ title: 'New Adventure' }, { bindToCurrentChat: true });
+            if (creating) return;
+            creating = true;
+            startBtn.disabled = true;
+            startBtn.textContent = 'Starting...';
+            try {
+                await store.createCampaign({ title: 'New Adventure' }, { bindToCurrentChat: true });
+            } finally {
+                creating = false;
+            }
         });
         btnRow.append(startBtn);
 
         for (const c of store.listCampaigns().slice(0, 3)) {
+            const conflictChat = store.getConflictingChatId?.(c.campaignId);
             const bindBtn = document.createElement('button');
             bindBtn.type = 'button';
             bindBtn.className = 'stam-btn';
-            bindBtn.textContent = `Bind: ${c.title}`;
+            bindBtn.textContent = conflictChat ? `Fork: ${c.title}` : `Bind: ${c.title}`;
+            bindBtn.title = conflictChat
+                ? `Bound to another chat (${conflictChat}). Click to fork cleanly into this chat.`
+                : `Bind "${c.title}" to this chat`;
             bindBtn.addEventListener('click', async () => {
-                await store.bindCampaignToCurrentChat(c.campaignId);
+                bindBtn.disabled = true;
+                try {
+                    if (conflictChat) {
+                        const forked = await store.forkCampaignForCurrentChat(c.campaignId);
+                        onToast?.({ message: `Forked "${forked.title}" into this chat`, tone: 'ok' });
+                    } else {
+                        await store.bindCampaignToCurrentChat(c.campaignId);
+                    }
+                } catch (err) {
+                    bindBtn.disabled = false;
+                    onToast?.({ message: err instanceof Error ? err.message : String(err), tone: 'warn' });
+                }
             });
             btnRow.append(bindBtn);
         }

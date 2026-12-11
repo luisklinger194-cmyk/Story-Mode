@@ -1,37 +1,63 @@
 /**
  * @fileoverview Optional Media Generation Hooks (NPC Portraits & Map Backdrops via ST `/sd`).
- * Fails gracefully when SillyTavern's Image Generation extension is not configured (SPEC §6 Phase 4).
+ * Hardened against STscript slash-command injection (S2) and external URL tracking (S4).
  */
 
+import { sanitizeMediaUrl } from '../state/constants.js';
+
 /**
- * Builds a clean prompt for an NPC portrait grounded in the campaign's world genre/tone.
+ * Strips STscript syntax (`|`, `{{`, `}}`, `{:`, `:}`, `/`, quotes, newlines) from untrusted
+ * narrative/LLM fragments before embedding them in an image prompt (S2).
+ * @param {unknown} value
+ * @param {number} [maxLen]
+ * @returns {string}
+ */
+export function sanitizeMediaPromptFragment(value, maxLen = 90) {
+    if (typeof value !== 'string') return '';
+    return value
+        .replace(/\{\{[\s\S]*?\}\}/g, ' ')
+        .replace(/\{:[\s\S]*?:\}/g, ' ')
+        .replace(/[^a-zA-Z0-9 ,.-]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, maxLen);
+}
+
+/**
+ * Builds a clean, injection-safe prompt for an NPC portrait grounded in the world genre/tone.
  * @param {Record<string, any>} npcBook
  * @param {Record<string, any>} [worldSeed]
  * @returns {string}
  */
 export function buildNpcPortraitPrompt(npcBook, worldSeed = {}) {
+    const name = sanitizeMediaPromptFragment(npcBook?.name, 60) || 'traveler';
+    const role = sanitizeMediaPromptFragment(npcBook?.role, 60);
+    const genre = sanitizeMediaPromptFragment(worldSeed?.genre, 60);
+    const tone = sanitizeMediaPromptFragment(worldSeed?.tone, 60);
     const parts = [
-        `character portrait of ${npcBook?.name || 'traveler'}`,
-        npcBook?.role ? `${npcBook.role}` : '',
-        worldSeed?.genre ? `${worldSeed.genre} setting` : '',
-        worldSeed?.tone ? `${worldSeed.tone} atmosphere` : '',
+        `character portrait of ${name}`,
+        role || '',
+        genre ? `${genre} setting` : '',
+        tone ? `${tone} atmosphere` : '',
         'detailed painterly RPG portrait, dramatic lighting, head and shoulders',
     ];
     return parts.filter(Boolean).join(', ');
 }
 
 /**
- * Builds a clean prompt for a regional RPG world map backdrop.
+ * Builds a clean, injection-safe prompt for a regional RPG world map backdrop.
  * @param {Record<string, any>} [worldSeed]
  * @param {Record<string, any> | null} [activeNode]
  * @returns {string}
  */
 export function buildMapBackdropPrompt(worldSeed = {}, activeNode = null) {
+    const region = sanitizeMediaPromptFragment(activeNode?.region, 60);
+    const genre = sanitizeMediaPromptFragment(worldSeed?.genre, 60);
     const parts = [
         'top-down illustrated cartography parchment map backdrop',
-        activeNode?.region ? `${activeNode.region} region` : '',
-        worldSeed?.genre ? `${worldSeed.genre} world` : '',
-        'muted dark slate ink tones, subtle compass lines, no text labels',
+        region ? `${region} region` : '',
+        genre ? `${genre} world` : '',
+        'wide landscape framing, muted dark slate ink tones, subtle compass lines, no text labels',
     ];
     return parts.filter(Boolean).join(', ');
 }
@@ -51,10 +77,11 @@ export async function requestNpcPortrait({ npcBook, worldSeed = {}, generateImag
     const prompt = buildNpcPortraitPrompt(npcBook, worldSeed);
     try {
         const url = await generateImage({ prompt, mode: 'portrait' });
-        if (typeof url === 'string' && url.trim()) {
-            return { ok: true, imageUrl: url.trim(), prompt };
+        const safeUrl = sanitizeMediaUrl(url);
+        if (safeUrl) {
+            return { ok: true, imageUrl: safeUrl, prompt };
         }
-        return { ok: false, error: 'SillyTavern Image Generation returned no image URL.' };
+        return { ok: false, error: 'SillyTavern Image Generation returned no safe image URL.' };
     } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -75,10 +102,11 @@ export async function requestMapBackdrop({ worldSeed = {}, activeNode = null, ge
     const prompt = buildMapBackdropPrompt(worldSeed, activeNode);
     try {
         const url = await generateImage({ prompt, mode: 'background' });
-        if (typeof url === 'string' && url.trim()) {
-            return { ok: true, imageUrl: url.trim(), prompt };
+        const safeUrl = sanitizeMediaUrl(url);
+        if (safeUrl) {
+            return { ok: true, imageUrl: safeUrl, prompt };
         }
-        return { ok: false, error: 'SillyTavern Image Generation returned no image URL.' };
+        return { ok: false, error: 'SillyTavern Image Generation returned no safe image URL.' };
     } catch (err) {
         return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }

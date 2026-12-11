@@ -87,3 +87,94 @@ export function parseCyoaChoices(messageText) {
     const cleanedText = messageText.replace(match[0], '').trim();
     return { choices, cleanedText, hasChoices: choices.length > 0 };
 }
+
+/**
+ * Formats message content with optional Anthropic ephemeral cache_control marker.
+ * @param {string | Array<Record<string, any>>} content
+ * @param {boolean} withBreakpoint
+ */
+export function formatMessageContent(content, withBreakpoint) {
+    if (!withBreakpoint) return content;
+    if (typeof content === 'string') {
+        return [{ type: 'text', text: content, cache_control: { type: 'ephemeral' } }];
+    }
+    if (Array.isArray(content) && content.length > 0) {
+        const cloned = content.map((part) => (part && typeof part === 'object' ? { ...part } : part));
+        const last = cloned[cloned.length - 1];
+        if (last && typeof last === 'object') last.cache_control = { type: 'ephemeral' };
+        return cloned;
+    }
+    return content;
+}
+
+/**
+ * Extracts Tier 2 chat turns accurately without index mismatch bugs (B1).
+ * Uses `fullChatMessages` (same index space as `executeEpochFlush`) when available,
+ * and guarantees the latest turn is NEVER sliced away even when prompts are trimmed or messages deleted.
+ * @param {Array<Record<string, any>>} nativeMessages
+ * @param {Array<Record<string, any>> | null} fullChatMessages
+ * @param {number} lastFlushed
+ */
+export function selectTier2Turns(nativeMessages, fullChatMessages, lastFlushed) {
+    const safeNativeTurns = nativeMessages
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+        .map((m) => ({
+            role: m.role,
+            content: typeof m.content === 'string' ? m.content : structuredClone(m.content),
+            ...(m.name ? { name: m.name } : {}),
+        }));
+
+    if (Array.isArray(fullChatMessages) && fullChatMessages.length > 0) {
+        const clampedStart =
+            lastFlushed >= fullChatMessages.length
+                ? Math.max(0, fullChatMessages.length - 1)
+                : Math.max(0, lastFlushed + 1);
+        const rawSlice = fullChatMessages
+            .slice(clampedStart)
+            .filter((m) => m && !m.is_system && !m.extra?.is_hidden && typeof m.mes === 'string')
+            .map((m) => ({
+                role: m.is_user ? 'user' : 'assistant',
+                content: m.mes,
+                ...(m.name ? { name: m.name } : {}),
+            }));
+
+        const nativeLast = safeNativeTurns[safeNativeTurns.length - 1];
+        const sliceLast = rawSlice[rawSlice.length - 1];
+        if (nativeLast && (!sliceLast || sliceLast.role !== nativeLast.role || sliceLast.content !== nativeLast.content)) {
+            rawSlice.push(nativeLast);
+        }
+        return rawSlice;
+    }
+
+    if (safeNativeTurns.length === 0) return [];
+    const startIdx = Math.max(0, lastFlushed + 1);
+    if (startIdx >= safeNativeTurns.length) {
+        return safeNativeTurns.slice(-Math.min(safeNativeTurns.length, 6));
+    }
+    return safeNativeTurns.slice(startIdx);
+}
+
+/**
+ * Extracts non-Adventure-Mode system messages from SillyTavern's native prompt (World Info,
+ * Author's Note, Character Card, other extensions) so binding a campaign never drops them (B2).
+ * @param {Array<Record<string, any>>} nativeMessages
+ * @returns {string[]}
+ */
+export function extractPreservedSystemContext(nativeMessages) {
+    const out = [];
+    for (const msg of nativeMessages) {
+        if (!msg || msg.role !== 'system') continue;
+        const text =
+            typeof msg.content === 'string'
+                ? msg.content.trim()
+                : Array.isArray(msg.content)
+                  ? msg.content.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim()
+                  : '';
+        if (!text || text.startsWith('=== TIER 0:') || text.startsWith('=== TIER 1:') || text.startsWith('=== TIER 3:')) {
+            continue;
+        }
+        out.push(text.slice(0, 1200));
+        if (out.length >= 6) break;
+    }
+    return out;
+}

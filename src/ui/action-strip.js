@@ -33,12 +33,29 @@ export function createActionStripController({
     let selectedDc = /** @type {number | null} */ (13);
     let selectedRollMode = /** @type {'normal' | 'advantage' | 'disadvantage'} */ ('normal');
     let useTraitBonus = false;
+    let rollerLabel = 'Action Check';
+    let selectedSkillId = /** @type {string} */ ('');
+    let selectedTargetTier = /** @type {number | null} */ (null);
+    let useMaskedPower = false;
+    let useCounter = false;
     let currentCampaign = /** @type {Record<string, any> | null} */ (null);
     let currentChoices = /** @type {string[]} */ ([]);
     let currentPendingRoll = /** @type {Record<string, any> | null} */ (null);
     let autoSendChoices = false;
 
     function render() {
+        // P2: Preserve focused text input inside roller if a background store update arrives
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        if (
+            rollerOpen &&
+            activeEl instanceof HTMLInputElement &&
+            activeEl.classList.contains('stam-roller-label-input') &&
+            stripEl.contains(activeEl)
+        ) {
+            rollerLabel = activeEl.value;
+            return;
+        }
+
         stripEl.replaceChildren();
         stripEl.classList.toggle('stam-strip-collapsed', collapsed);
         if (!currentCampaign) return;
@@ -147,39 +164,50 @@ export function createActionStripController({
 
             const labelInput = document.createElement('input');
             labelInput.type = 'text';
-            labelInput.className = 'stam-input';
+            labelInput.className = 'stam-input stam-roller-label-input';
             labelInput.placeholder = 'Check action (e.g., Stealth past guards)';
-            labelInput.value = 'Action Check';
+            labelInput.value = rollerLabel;
+            labelInput.addEventListener('input', () => {
+                rollerLabel = labelInput.value;
+            });
             panel.append(labelInput);
 
             /** @type {HTMLSelectElement | null} */
             let skillSelect = null;
             /** @type {HTMLSelectElement | null} */
             let targetTierSelect = null;
-            let useMaskedPower = false;
-            let useCounter = false;
 
             if (progMode === 'stat_skill') {
                 skillSelect = document.createElement('select');
                 skillSelect.className = 'stam-select';
-                for (const [id, sk] of Object.entries(currentCampaign.player?.progression?.skills ?? {})) {
+                const entries = Object.entries(currentCampaign.player?.progression?.skills ?? {});
+                if (!selectedSkillId && entries.length > 0) selectedSkillId = entries[0][0];
+                for (const [id, sk] of entries) {
                     const opt = document.createElement('option');
                     opt.value = id;
                     opt.textContent = `${sk.name} (${sk.attr} · Lv.${sk.level})`;
+                    opt.selected = id === selectedSkillId;
                     skillSelect.append(opt);
                 }
+                skillSelect.addEventListener('change', () => {
+                    selectedSkillId = skillSelect?.value ?? '';
+                });
                 panel.append(skillSelect);
             } else if (progMode === 'power_scaling') {
                 targetTierSelect = document.createElement('select');
                 targetTierSelect.className = 'stam-select';
                 const trueT = currentCampaign.player?.progression?.trueTier ?? 1;
+                const activeTier = selectedTargetTier ?? trueT;
                 for (let t = 1; t <= Math.max(6, trueT + 2); t += 1) {
                     const opt = document.createElement('option');
                     opt.value = String(t);
                     opt.textContent = `Target Opposition: Tier ${t}`;
-                    opt.selected = t === trueT;
+                    opt.selected = t === activeTier;
                     targetTierSelect.append(opt);
                 }
+                targetTierSelect.addEventListener('change', () => {
+                    selectedTargetTier = Number(targetTierSelect?.value ?? trueT);
+                });
                 panel.append(targetTierSelect);
             }
 
@@ -220,19 +248,19 @@ export function createActionStripController({
             } else if (progMode === 'power_scaling') {
                 const maskBtn = document.createElement('button');
                 maskBtn.type = 'button';
-                maskBtn.className = 'stam-btn';
+                maskBtn.className = `stam-btn${useMaskedPower ? ' stam-btn-active' : ''}`;
                 maskBtn.textContent = 'Mask Power';
                 maskBtn.addEventListener('click', () => {
                     useMaskedPower = !useMaskedPower;
-                    maskBtn.classList.toggle('stam-btn-active', useMaskedPower);
+                    render();
                 });
                 const counterBtn = document.createElement('button');
                 counterBtn.type = 'button';
-                counterBtn.className = 'stam-btn';
+                counterBtn.className = `stam-btn${useCounter ? ' stam-btn-active' : ''}`;
                 counterBtn.textContent = 'Counter ✓';
                 counterBtn.addEventListener('click', () => {
                     useCounter = !useCounter;
-                    counterBtn.classList.toggle('stam-btn-active', useCounter);
+                    render();
                 });
                 modRow.append(maskBtn, counterBtn);
             }
@@ -265,11 +293,11 @@ export function createActionStripController({
                 const resolved = strategy.resolveCheck(
                     currentCampaign.player,
                     {
-                        label: labelInput.value.trim() || 'Action Check',
+                        label: rollerLabel.trim() || 'Action Check',
                         dc: selectedDc ?? 12,
                         narrativeMode: progMode === 'simple_level' && selectedDc === null,
                         traitApplied: useTraitBonus,
-                        skillId: skillSelect?.value,
+                        skillId: skillSelect?.value || selectedSkillId || undefined,
                         targetTier: targetTierSelect ? Number(targetTierSelect.value) : undefined,
                         usePerceivedTier: useMaskedPower,
                         counterApplied: useCounter,

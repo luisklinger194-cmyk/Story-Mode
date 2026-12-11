@@ -206,6 +206,8 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
  */
 export function renderEventChip(messageEl, chipSummary, { onUndo }) {
     const existing = messageEl.querySelector('.stam-event-chip');
+    const wasExpanded =
+        existing?.querySelector('.stam-event-chip-summary')?.getAttribute('aria-expanded') === 'true';
     if (existing) existing.remove();
 
     const wrapper = document.createElement('div');
@@ -218,7 +220,7 @@ export function renderEventChip(messageEl, chipSummary, { onUndo }) {
     const summaryBtn = document.createElement('button');
     summaryBtn.type = 'button';
     summaryBtn.className = 'stam-event-chip-summary';
-    summaryBtn.setAttribute('aria-expanded', 'false');
+    summaryBtn.setAttribute('aria-expanded', String(wasExpanded));
 
     const summaryText = document.createElement('span');
     summaryText.className = 'stam-event-chip-text';
@@ -237,7 +239,7 @@ export function renderEventChip(messageEl, chipSummary, { onUndo }) {
 
     const detailsEl = document.createElement('div');
     detailsEl.className = 'stam-event-chip-details';
-    detailsEl.hidden = true;
+    detailsEl.hidden = !wasExpanded;
     for (const line of chipSummary.details ?? chipSummary.parts) {
         const p = document.createElement('div');
         p.textContent = `• ${line}`;

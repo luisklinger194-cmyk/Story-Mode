@@ -169,17 +169,20 @@ export function removeItem(inventory, selector, quantity = 1) {
 }
 
 /**
- * Consumes 1 unit of an item from inventory.
+ * Consumes `quantity` units (default 1) of an item from inventory.
  * @param {InventoryState} inventory
  * @param {{ itemId?: string | null, name?: string | null } | string} selector
- * @returns {{ ok: boolean, updatedInventory: InventoryState, consumedItem: InventoryItem | null }}
+ * @param {number} [quantity]
+ * @returns {{ ok: boolean, updatedInventory: InventoryState, consumedItem: InventoryItem | null, consumedQuantity: number }}
  */
-export function consumeItem(inventory, selector) {
-    const res = removeItem(inventory, selector, 1);
+export function consumeItem(inventory, selector, quantity = 1) {
+    const qty = Math.max(1, Math.floor(Number(quantity) || 1));
+    const res = removeItem(inventory, selector, qty);
     return {
         ok: res.ok,
         updatedInventory: res.updatedInventory,
         consumedItem: res.removedItem,
+        consumedQuantity: res.removedQuantity,
     };
 }
 
@@ -317,8 +320,15 @@ export function applyInventoryOps(inventory, ops = []) {
             const r = removeItem(current, op, op.quantity ?? 1);
             if (r.ok && r.removedItem) { current = r.updatedInventory; notifications.push(`-${r.removedQuantity} ${r.removedItem.name}`); }
         } else if (op.op === 'consume') {
-            const r = consumeItem(current, op);
-            if (r.ok && r.consumedItem) { current = r.updatedInventory; notifications.push(`Used ${r.consumedItem.name}`); }
+            const r = consumeItem(current, op, op.quantity ?? 1);
+            if (r.ok && r.consumedItem) {
+                current = r.updatedInventory;
+                notifications.push(
+                    r.consumedQuantity > 1
+                        ? `Used ${r.consumedQuantity}x ${r.consumedItem.name}`
+                        : `Used ${r.consumedItem.name}`,
+                );
+            }
         } else if (op.op === 'equip') {
             const r = equipItem(current, op, op.slot);
             if (r.ok && r.equippedItem) { current = r.updatedInventory; notifications.push(`Equipped ${r.equippedItem.name}`); }

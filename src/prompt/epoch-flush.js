@@ -2,7 +2,7 @@
  * @fileoverview Epoch Flush & Compaction Engine (SPEC §4.3, AGENTS.md Invariants #2 & #6).
  * Rebuilds Tier 1 ONLY on Epoch Flush, folds volatileDeltas into per-NPC Memory Books,
  * compacts older Tier 2 turns into globalChronicle while preserving a sliding verbatim window,
- * preserves frozen Tier 0 byte-for-byte, and records an automatic Checkpoint.
+ * preserves frozen Tier 0 byte-for-byte, and merges safely onto latest live campaign state (B3).
  */
 
 import { processDueConflictTicks } from '../engine/conflicts.js';
@@ -33,8 +33,7 @@ export function shouldTriggerEpochFlush(campaign, settings = {}) {
 }
 
 /**
- * Builds a deterministic chronicle summary purely from volatileDeltas and turn excerpts
- * (used when running offline or deterministic tests).
+ * Builds a deterministic chronicle summary purely from volatileDeltas and turn excerpts.
  * @param {Record<string, any>} campaign
  * @param {Array<Record<string, any>>} turnsToSummarize
  * @returns {string}
@@ -61,22 +60,22 @@ export function buildDeterministicChronicleEntry(campaign, turnsToSummarize = []
 }
 
 /**
- * Summarizes older Tier 2 turns via Sidecar LLM under strict timeout & JSON validation.
- * Never throws.
+ * Summarizes older Tier 2 turns via Compactor LLM under strict timeout & JSON validation.
  * @param {Object} params
  * @param {Record<string, any>} params.campaign
  * @param {Array<Record<string, any>>} params.turnsToSummarize
  * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
  * @param {number} [params.timeoutMs]
  * @param {string} [params.connectionProfile]
- * @returns {Promise<{ ok: true, summary: string } | { ok: false, error: string }>}
+ * @param {number} [params.maxTokens]
  */
 async function summarizeViaSidecar({
     campaign,
     turnsToSummarize,
     generateRaw,
-    timeoutMs = 15000,
+    timeoutMs = 25000,
     connectionProfile = '',
+    maxTokens = 1536,
 }) {
     const deltas = (campaign.memory?.volatileDeltas ?? [])
         .map((d) => (typeof d === 'string' ? d : d?.summary ?? ''))
@@ -112,15 +111,14 @@ async function summarizeViaSidecar({
                 prompt,
                 systemPrompt: COMPACTOR_SYSTEM_PROMPT,
                 connectionProfile: connectionProfile || undefined,
+                maxTokens,
                 signal: controller?.signal,
             }),
             timeoutPromise,
         ]);
 
         const extracted = extractJsonPayload(rawText);
-        if (!extracted.ok) {
-            return { ok: false, error: extracted.error };
-        }
+        if (!extracted.ok) return { ok: false, error: extracted.error };
         if (
             !isPlainObject(extracted.data) ||
             typeof extracted.data.chronicleSummary !== 'string' ||
@@ -138,22 +136,23 @@ async function summarizeViaSidecar({
 }
 
 /**
- * Executes the full SPEC §4.3 Epoch Flush sequence atomically on a cloned CampaignState.
+ * Executes the full SPEC §4.3 Epoch Flush sequence.
+ * Re-reads the latest live campaign via `getLatestCampaign()` AFTER the async compactor call
+ * so any HP/inventory/travel/clock mutations arriving mid-flight are preserved (B3).
  * @param {Object} params
  * @param {Record<string, any>} params.campaign
+ * @param {() => Record<string, any> | null} [params.getLatestCampaign]
  * @param {Array<Record<string, any>>} [params.chatMessages]
  * @param {((req: Record<string, any>) => Promise<string>) | null} [params.generateRaw]
- * @param {{ slidingWindowTurns?: number, sidecarTimeoutMs?: number, sidecarConnectionProfile?: string }} [params.settings]
+ * @param {Record<string, any>} [params.settings]
  * @param {string} [params.reason]
+ * @param {number | null} [params.previousDay]
  * @param {boolean} [params.allowDeterministicFallback]
  * @param {((draft: Record<string, any>) => void) | null} [params.onBeforeFlushHook]
- * @returns {Promise<
- *   | { ok: true, updatedCampaign: Record<string, any>, checkpoint: Record<string, any>, chronicleEntry: Record<string, any>, promotedNpcIds: string[] }
- *   | { ok: false, error: string, retryPayload: { reason: string, chatMessages: Array<Record<string, any>> } }
- * >}
  */
 export async function executeEpochFlush({
     campaign,
+    getLatestCampaign = null,
     chatMessages = [],
     generateRaw = null,
     settings = {},
@@ -169,6 +168,10 @@ export async function executeEpochFlush({
     const cutCount = Math.max(0, eligible.length - keepWindow);
     const turnsToSummarize = eligible.slice(0, cutCount);
     const nextLastFlushed = cutCount > 0 ? lastFlushed + cutCount : lastFlushed;
+    const snapshotVolatileCount = Array.isArray(campaign?.memory?.volatileDeltas)
+        ? campaign.memory.volatileDeltas.length
+        : 0;
+    const snapshotTurnsSinceFlush = Number(campaign?.memory?.turnsSinceFlush ?? 0);
 
     // Step 3a: Generate chronicle summary BEFORE mutating state so failures leave state untouched
     let summaryText = '';
@@ -177,9 +180,10 @@ export async function executeEpochFlush({
             campaign,
             turnsToSummarize,
             generateRaw,
-            timeoutMs: settings.sidecarTimeoutMs ?? 15000,
+            timeoutMs: settings.compactorTimeoutMs ?? settings.sidecarTimeoutMs ?? 25000,
             connectionProfile:
                 settings.compactorConnectionProfile || settings.sidecarConnectionProfile || '',
+            maxTokens: settings.compactorMaxTokens ?? 1536,
         });
         if (llmRes.ok) {
             summaryText = llmRes.summary;
@@ -192,7 +196,10 @@ export async function executeEpochFlush({
         summaryText = buildDeterministicChronicleEntry(campaign, turnsToSummarize);
     }
 
-    let next = structuredClone(campaign);
+    // Re-read the latest live campaign state AFTER awaiting LLM so concurrent mutations are never lost (B3)
+    const latestCampaign =
+        typeof getLatestCampaign === 'function' ? (getLatestCampaign() ?? campaign) : campaign;
+    let next = structuredClone(latestCampaign);
     /** @type {string[]} */
     let appliedConflictEffects = [];
 
@@ -206,14 +213,17 @@ export async function executeEpochFlush({
         onBeforeFlushHook(next);
     }
 
-    // Step 2: Fold volatileDeltas into persistent NPC Memory Books & compress episodicHistory > 12
-    const folded = foldVolatileDeltasIntoBooks(next.npcs, next.memory.volatileDeltas, {
+    // Step 2: Fold all volatileDeltas captured up to snapshot boundary; preserve any deltas added mid-flight (B3)
+    const liveVolatiles = Array.isArray(next.memory.volatileDeltas) ? next.memory.volatileDeltas : [];
+    const deltasToFold = liveVolatiles.slice(0, Math.min(snapshotVolatileCount, liveVolatiles.length));
+    const arrivedMidFlight = liveVolatiles.slice(Math.min(snapshotVolatileCount, liveVolatiles.length));
+    const folded = foldVolatileDeltasIntoBooks(next.npcs, deltasToFold, {
         day: next.calendar.day,
         currentNodeId: next.world?.map?.currentNodeId ?? null,
     });
     next.npcs = folded.updatedNpcs;
 
-    // Step 3b: Append Chronicle entry & advance sliding window marker
+    // Step 3b: Append Chronicle entry & advance sliding window marker monotonically
     const completedEpoch = Number(next.memory.epochCounter ?? 1);
     const chronicleEntry = {
         epoch: completedEpoch,
@@ -223,30 +233,34 @@ export async function executeEpochFlush({
     };
     if (!Array.isArray(next.memory.globalChronicle)) next.memory.globalChronicle = [];
     next.memory.globalChronicle.push(chronicleEntry);
-    next.memory.lastFlushedMessageIndex = nextLastFlushed;
+    next.memory.lastFlushedMessageIndex = Math.max(
+        Number(next.memory.lastFlushedMessageIndex ?? -1),
+        nextLastFlushed,
+    );
 
-    // Step 5a: Increment epoch & reset volatile counters BEFORE serializing Tier 1
+    // Step 5a: Increment epoch & subtract only flushed turns (preserve turns arriving mid-flight)
     next.memory.epochCounter = completedEpoch + 1;
-    next.memory.volatileDeltas = [];
-    next.memory.turnsSinceFlush = 0;
+    next.memory.volatileDeltas = arrivedMidFlight;
+    const liveTurns = Number(next.memory.turnsSinceFlush ?? 0);
+    next.memory.turnsSinceFlush = Math.max(0, liveTurns - snapshotTurnsSinceFlush);
 
     // Step 4: Rebuild and cache-serialize Tier 1 deterministically (Tier 0 stays frozen!)
-    next.memory.cachedTier0 = campaign.memory.cachedTier0;
+    next.memory.cachedTier0 = latestCampaign.memory.cachedTier0;
     next.memory.cachedTier1 = buildTier1Prompt(next);
 
     // Step 5b: Save automatic Checkpoint snapshot linked into the branching checkpoint tree
     const chkResult = createCheckpoint(next, {
         epoch: completedEpoch,
         label: `Epoch ${completedEpoch} Flush (${reason})`,
-        messageIndex: nextLastFlushed,
+        messageIndex: next.memory.lastFlushedMessageIndex,
+        maxCheckpoints: settings.maxCheckpoints,
     });
     next = chkResult.updatedCampaign;
-    const checkpoint = chkResult.checkpoint;
 
     return {
         ok: true,
         updatedCampaign: next,
-        checkpoint,
+        checkpoint: chkResult.checkpoint,
         chronicleEntry,
         promotedNpcIds: folded.promotedNpcIds,
         appliedConflictEffects,

@@ -4,7 +4,9 @@
  * and chat DOM anchors MUST live exclusively in this module.
  */
 
-export const EXTENSION_KEY = 'st_adventure_mode';
+import { EXTENSION_KEY, sanitizeMediaUrl } from './state/constants.js';
+
+export { EXTENSION_KEY };
 
 /**
  * Mirrors SillyTavern's extension_prompt_types enum (omitted from getContext()).
@@ -36,12 +38,43 @@ export const PROMPT_ROLES = Object.freeze({
  */
 export const ST_EVENTS = Object.freeze({
     APP_READY: 'APP_READY',
+    GENERATION_STARTED: 'GENERATION_STARTED',
     CHAT_COMPLETION_PROMPT_READY: 'CHAT_COMPLETION_PROMPT_READY',
     MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
+    CHARACTER_MESSAGE_RENDERED: 'CHARACTER_MESSAGE_RENDERED',
     CHAT_CHANGED: 'CHAT_CHANGED',
     MESSAGE_DELETED: 'MESSAGE_DELETED',
     MESSAGE_SWIPED: 'MESSAGE_SWIPED',
 });
+
+/**
+ * Sanitizes untrusted prompt text before embedding it inside an STscript `/sd` command (S2).
+ * Neutralizes pipes (`|`), macros (`{{...}}`), closures (`{:...:}`), slash commands, quotes, and newlines.
+ * @param {unknown} prompt
+ * @returns {string}
+ */
+export function sanitizeSlashCommandPrompt(prompt) {
+    return String(prompt ?? '')
+        .replace(/\{\{[\s\S]*?\}\}/g, ' ')
+        .replace(/\{:[\s\S]*?:\}/g, ' ')
+        .replace(/[|{}[\]\\/`"';\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 480);
+}
+
+/**
+ * Builds a safe `/sd quiet=true` slash command string without invalid `mode=` named args (S2).
+ * @param {string} prompt
+ * @param {'portrait' | 'background'} [mode]
+ * @returns {string}
+ */
+export function buildSafeSdCommand(prompt, mode = 'background') {
+    const clean = sanitizeSlashCommandPrompt(prompt);
+    const framing = mode === 'portrait' ? 'vertical portrait framing' : 'wide landscape framing';
+    const finalPrompt = clean ? `${clean}, ${framing}` : framing;
+    return `/sd quiet=true ${finalPrompt}`;
+}
 
 /**
  * @typedef {Object} GenerateRawRequest
@@ -49,37 +82,14 @@ export const ST_EVENTS = Object.freeze({
  * @property {string} [systemPrompt]
  * @property {Object} [jsonSchema]
  * @property {string} [connectionProfile]
+ * @property {number} [maxTokens]
  * @property {AbortSignal} [signal]
  */
 
-/**
- * @typedef {Object} STBridge
- * @property {() => boolean} isConnected
- * @property {(eventKey: string, handler: Function) => () => void} on
- * @property {(eventKey: string, handler: Function) => void} off
- * @property {() => Record<string, any>} getExtensionSettings
- * @property {() => void} saveSettingsDebounced
- * @property {() => Record<string, any>} getChatMetadata
- * @property {() => Promise<void>} saveMetadata
- * @property {() => string | null} getCurrentChatId
- * @property {() => Array<Record<string, any>>} getChatMessages
- * @property {(req: GenerateRawRequest) => Promise<string>} generateRaw
- * @property {(key: string, value: string, position?: number, depth?: number, scan?: boolean, role?: number) => void} setExtensionPrompt
- * @property {() => 'anthropic' | 'none'} detectCacheControlMode
- * @property {(text: string, autoSend?: boolean) => boolean} setChatInput
- * @property {() => { chatContainer: Element|null, sendForm: Element|null, sendTextarea: HTMLTextAreaElement|null, settingsContainer: Element|null, getMessageElement: (mesId: number) => Element|null }} getDomAnchors
- */
-
-/**
- * Resolves SillyTavern's context object safely without crashing outside ST.
- * @returns {Record<string, any> | null}
- */
+/** Resolves SillyTavern's context object safely without crashing outside ST. */
 function resolveLiveSTContext() {
     const st = globalThis?.SillyTavern;
-    if (st && typeof st.getContext === 'function') {
-        return st.getContext() ?? null;
-    }
-    return null;
+    return st && typeof st.getContext === 'function' ? (st.getContext() ?? null) : null;
 }
 
 /**
@@ -90,21 +100,16 @@ function resolveLiveSTContext() {
  */
 function resolveEventName(ctx, eventKey) {
     const map = ctx?.eventTypes ?? ctx?.event_types ?? null;
-    if (map && typeof map[eventKey] === 'string') {
-        return map[eventKey];
-    }
+    if (map && typeof map[eventKey] === 'string') return map[eventKey];
     return eventKey.toLowerCase();
 }
 
 /**
  * Creates a SillyTavern bridge wrapping either a live ST runtime or an injected mock adapter.
- * @param {Partial<STBridge> | null} [adapterOverride]
- * @returns {STBridge}
+ * @param {Record<string, any> | null} [adapterOverride]
  */
 export function createSTBridge(adapterOverride = null) {
-    if (adapterOverride) {
-        return /** @type {STBridge} */ (adapterOverride);
-    }
+    if (adapterOverride) return adapterOverride;
 
     /** @type {Record<string, any>} */
     const fallbackSettings = {};
@@ -119,17 +124,12 @@ export function createSTBridge(adapterOverride = null) {
         on(eventKey, handler) {
             const ctx = resolveLiveSTContext();
             const bus = ctx?.eventSource;
-            if (!bus || typeof bus.on !== 'function') {
-                return () => {};
-            }
+            if (!bus || typeof bus.on !== 'function') return () => {};
             const resolved = resolveEventName(ctx, eventKey);
             bus.on(resolved, handler);
             return () => {
-                if (typeof bus.removeListener === 'function') {
-                    bus.removeListener(resolved, handler);
-                } else if (typeof bus.off === 'function') {
-                    bus.off(resolved, handler);
-                }
+                if (typeof bus.removeListener === 'function') bus.removeListener(resolved, handler);
+                else if (typeof bus.off === 'function') bus.off(resolved, handler);
             };
         },
 
@@ -138,50 +138,40 @@ export function createSTBridge(adapterOverride = null) {
             const bus = ctx?.eventSource;
             if (!bus) return;
             const resolved = resolveEventName(ctx, eventKey);
-            if (typeof bus.removeListener === 'function') {
-                bus.removeListener(resolved, handler);
-            } else if (typeof bus.off === 'function') {
-                bus.off(resolved, handler);
-            }
+            if (typeof bus.removeListener === 'function') bus.removeListener(resolved, handler);
+            else if (typeof bus.off === 'function') bus.off(resolved, handler);
         },
 
         getExtensionSettings() {
             const ctx = resolveLiveSTContext();
-            const root = ctx?.extensionSettings ?? ctx?.extension_settings;
-            return root ?? fallbackSettings;
+            return ctx?.extensionSettings ?? ctx?.extension_settings ?? fallbackSettings;
         },
 
         saveSettingsDebounced() {
             const ctx = resolveLiveSTContext();
-            if (typeof ctx?.saveSettingsDebounced === 'function') {
-                ctx.saveSettingsDebounced();
-            }
+            if (typeof ctx?.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
         },
 
         getChatMetadata() {
             const ctx = resolveLiveSTContext();
-            const meta = ctx?.chatMetadata ?? ctx?.chat_metadata;
-            return meta ?? fallbackMetadata;
+            return ctx?.chatMetadata ?? ctx?.chat_metadata ?? fallbackMetadata;
         },
 
         async saveMetadata() {
             const ctx = resolveLiveSTContext();
-            if (typeof ctx?.saveMetadata === 'function') {
-                await ctx.saveMetadata();
-            } else if (typeof ctx?.saveMetadataDebounced === 'function') {
-                ctx.saveMetadataDebounced();
-            }
+            if (typeof ctx?.saveMetadata === 'function') await ctx.saveMetadata();
+            else if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
         },
 
         getCurrentChatId() {
             const ctx = resolveLiveSTContext();
-            if (typeof ctx?.getCurrentChatId === 'function') {
-                return ctx.getCurrentChatId() ?? null;
-            }
-            if (typeof ctx?.chatId === 'string') {
-                return ctx.chatId;
-            }
-            return null;
+            if (typeof ctx?.getCurrentChatId === 'function') return ctx.getCurrentChatId() ?? null;
+            return typeof ctx?.chatId === 'string' ? ctx.chatId : null;
+        },
+
+        getMainApi() {
+            const ctx = resolveLiveSTContext();
+            return typeof ctx?.mainApi === 'string' ? ctx.mainApi : 'openai';
         },
 
         getChatMessages() {
@@ -191,23 +181,23 @@ export function createSTBridge(adapterOverride = null) {
 
         async generateRaw(req) {
             const ctx = resolveLiveSTContext();
-            if (!ctx) {
-                throw new Error('SillyTavern context unavailable for generateRaw.');
-            }
+            if (!ctx) throw new Error('SillyTavern context unavailable for generateRaw.');
+            const maxTokens =
+                typeof req.maxTokens === 'number' && Number.isFinite(req.maxTokens)
+                    ? Math.max(128, Math.min(8192, Math.floor(req.maxTokens)))
+                    : 1024;
             if (
                 req.connectionProfile &&
                 ctx.ConnectionManagerRequestService &&
                 typeof ctx.ConnectionManagerRequestService.sendRequest === 'function'
             ) {
                 const messages = [];
-                if (req.systemPrompt) {
-                    messages.push({ role: 'system', content: req.systemPrompt });
-                }
+                if (req.systemPrompt) messages.push({ role: 'system', content: req.systemPrompt });
                 messages.push({ role: 'user', content: req.prompt });
                 const result = await ctx.ConnectionManagerRequestService.sendRequest(
                     req.connectionProfile,
                     messages,
-                    1024,
+                    maxTokens,
                     { stream: false, signal: req.signal },
                 );
                 return typeof result === 'string' ? result : (result?.content ?? '');
@@ -215,11 +205,14 @@ export function createSTBridge(adapterOverride = null) {
             if (typeof ctx.generateRaw !== 'function') {
                 throw new Error('SillyTavern generateRaw API unavailable.');
             }
-            const output = await ctx.generateRaw({
+            const payload = {
                 prompt: req.prompt,
                 systemPrompt: req.systemPrompt ?? '',
                 jsonSchema: req.jsonSchema,
-            });
+                responseLength: maxTokens,
+                ...(req.signal ? { signal: req.signal } : {}),
+            };
+            const output = await ctx.generateRaw(payload);
             return typeof output === 'string' ? output : String(output ?? '');
         },
 
@@ -241,23 +234,15 @@ export function createSTBridge(adapterOverride = null) {
             const ctx = resolveLiveSTContext();
             const oai = ctx?.chatCompletionSettings;
             const source = String(oai?.chat_completion_source ?? '').toLowerCase();
-            if (source === 'claude' || source === 'anthropic') {
-                return 'anthropic';
-            }
-            const model = String(
-                oai?.openrouter_model ?? oai?.claude_model ?? '',
-            ).toLowerCase();
-            if (source === 'openrouter' && model.includes('claude')) {
-                return 'anthropic';
-            }
+            if (source === 'claude' || source === 'anthropic') return 'anthropic';
+            const model = String(oai?.openrouter_model ?? oai?.claude_model ?? '').toLowerCase();
+            if (source === 'openrouter' && model.includes('claude')) return 'anthropic';
             return 'none';
         },
 
         setChatInput(text, autoSend = false) {
             if (typeof document === 'undefined') return false;
-            const textarea = /** @type {HTMLTextAreaElement | null} */ (
-                document.getElementById('send_textarea')
-            );
+            const textarea = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('send_textarea'));
             if (!textarea) return false;
             textarea.value = text;
             textarea.dispatchEvent(new Event('input', { bubbles: true }));
@@ -265,9 +250,7 @@ export function createSTBridge(adapterOverride = null) {
             textarea.focus();
             if (autoSend) {
                 const sendBtn = document.getElementById('send_but');
-                if (sendBtn instanceof HTMLElement) {
-                    sendBtn.click();
-                }
+                if (sendBtn instanceof HTMLElement) sendBtn.click();
             }
             return true;
         },
@@ -289,16 +272,11 @@ export function createSTBridge(adapterOverride = null) {
 
         async generateImage({ prompt, mode = 'background' }) {
             const ctx = resolveLiveSTContext();
-            if (!ctx || typeof ctx.executeSlashCommandsWithOptions !== 'function') {
-                return null;
-            }
-            const sdMode = mode === 'portrait' ? 'face' : 'background';
-            const safePrompt = String(prompt ?? '').replace(/"/g, "'").slice(0, 500);
-            const result = await ctx.executeSlashCommandsWithOptions(
-                `/sd quiet=true mode=${sdMode} ${safePrompt}`,
-            );
+            if (!ctx || typeof ctx.executeSlashCommandsWithOptions !== 'function') return null;
+            const cmd = buildSafeSdCommand(prompt, mode);
+            const result = await ctx.executeSlashCommandsWithOptions(cmd);
             const pipe = typeof result === 'string' ? result : result?.pipe;
-            return typeof pipe === 'string' && pipe.trim() ? pipe.trim() : null;
+            return sanitizeMediaUrl(pipe);
         },
 
         getDomAnchors() {
@@ -314,9 +292,7 @@ export function createSTBridge(adapterOverride = null) {
             return {
                 chatContainer: document.getElementById('chat'),
                 sendForm: document.getElementById('send_form'),
-                sendTextarea: /** @type {HTMLTextAreaElement | null} */ (
-                    document.getElementById('send_textarea')
-                ),
+                sendTextarea: /** @type {HTMLTextAreaElement | null} */ (document.getElementById('send_textarea')),
                 settingsContainer: document.getElementById('extensions_settings2'),
                 getMessageElement(mesId) {
                     return document.querySelector(`#chat .mes[mesid="${mesId}"]`);
@@ -327,4 +303,3 @@ export function createSTBridge(adapterOverride = null) {
 }
 
 export { createMockSTAdapter } from './st-mock-adapter.js';
-

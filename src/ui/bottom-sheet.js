@@ -70,6 +70,7 @@ export function createBottomSheetController({ rootEl, onRenderTab, onBeforeTabSe
     sheetEl.setAttribute('role', 'dialog');
     sheetEl.setAttribute('aria-modal', 'false');
     sheetEl.setAttribute('aria-hidden', 'true');
+    sheetEl.inert = true;
 
     const topBar = document.createElement('div');
     topBar.className = 'stam-sheet-top';
@@ -145,9 +146,11 @@ export function createBottomSheetController({ rootEl, onRenderTab, onBeforeTabSe
     window.visualViewport?.addEventListener('resize', onViewportResize);
 
     function syncVisualState() {
+        const isClosed = stage === 'closed';
         sheetEl.classList.remove('stam-sheet-peek', 'stam-sheet-expanded');
-        backdropEl.classList.toggle('stam-open', stage !== 'closed');
-        sheetEl.setAttribute('aria-hidden', String(stage === 'closed'));
+        backdropEl.classList.toggle('stam-open', !isClosed);
+        sheetEl.setAttribute('aria-hidden', String(isClosed));
+        sheetEl.inert = isClosed;
         if (stage === 'peek') {
             sheetEl.classList.add('stam-sheet-peek');
             expandBtn.textContent = '⤢';
@@ -158,7 +161,7 @@ export function createBottomSheetController({ rootEl, onRenderTab, onBeforeTabSe
         const meta = TABS.find((t) => t.id === activeTab);
         titleEl.textContent = meta ? meta.label : 'Adventure Mode';
         for (const [id, btn] of tabButtons.entries()) {
-            btn.classList.toggle('stam-nav-active', stage !== 'closed' && id === activeTab);
+            btn.classList.toggle('stam-nav-active', !isClosed && id === activeTab);
         }
         onViewportResize();
     }

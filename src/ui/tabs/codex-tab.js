@@ -6,31 +6,18 @@
 import { computeCacheTelemetry } from '../../prompt/telemetry.js';
 import { createCharactersSubTabRenderer } from './codex-characters.js';
 import { createCheckpointsUiRenderer } from './codex-checkpoints.js';
+import { renderSavesSubTab } from './codex-saves.js';
 
 /**
  * Creates a stateful Codex Tab renderer with Characters, Chronicle, and Saves sub-tabs.
  */
 export function createCodexTabRenderer() {
     let subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ ('characters');
+    /** @type {string | null} */
+    let confirmDeleteId = null;
     const renderCharacters = createCharactersSubTabRenderer();
     const renderCheckpoints = createCheckpointsUiRenderer();
 
-    /**
-     * @param {HTMLElement} container
-     * @param {Object} deps
-     * @param {Record<string, any>} deps.campaign
-     * @param {ReturnType<import('../../state/store.js').createCampaignStore>} deps.store
-     * @param {Array<{ id: string, name: string }>} [deps.connectionProfiles]
-     * @param {Record<string, any> | null} [deps.telemetry]
-     * @param {(opts: Record<string, any>) => void} deps.onToast
-     * @param {() => void} [deps.onManualEpochFlush]
-     * @param {() => void} [deps.onOpenWorldWizard]
-     * @param {() => void} [deps.onOpenPersonaWizard]
-     * @param {() => void} [deps.onSaveCheckpoint]
-     * @param {(checkpointId: string) => void} [deps.onRewindCheckpoint]
-     * @param {(checkpointId: string) => void} [deps.onForkCheckpoint]
-     * @param {(npcId: string) => void} [deps.onGeneratePortrait]
-     */
     return function renderCodexTab(container, deps) {
         const { campaign, store, onToast } = deps;
         container.replaceChildren();
@@ -50,6 +37,7 @@ export function createCodexTabRenderer() {
             btn.textContent = entry.label;
             btn.addEventListener('click', () => {
                 subTab = /** @type {'characters' | 'chronicle' | 'saves'} */ (entry.id);
+                confirmDeleteId = null;
                 rerender();
             });
             switcher.append(btn);
@@ -70,12 +58,28 @@ export function createCodexTabRenderer() {
             renderChronicleSubTab(container, deps);
             return;
         }
-        renderSavesSubTab(container, deps, renderCheckpoints, rerender);
+        renderSavesSubTab(
+            container,
+            {
+                ...deps,
+                getConfirmDeleteId: () => confirmDeleteId,
+                setConfirmDeleteId: (id) => { confirmDeleteId = id; },
+            },
+            renderCheckpoints,
+            rerender,
+        );
     };
 }
 
 function renderChronicleSubTab(container, deps) {
-    const { campaign, store, onToast, onManualEpochFlush, connectionProfiles = [] } = deps;
+    const {
+        campaign,
+        store,
+        onToast,
+        onManualEpochFlush,
+        connectionProfiles = [],
+        isFlushBusy = false,
+    } = deps;
     const settings = store.getSettings();
     const telemetry =
         deps.telemetry ?? computeCacheTelemetry({ campaign, chatMessages: [], settings });
@@ -100,7 +104,6 @@ function renderChronicleSubTab(container, deps) {
     cHead.append(cTitle, hitBadge);
     cacheCard.append(cHead);
 
-    // Visual 4-tier token proportion bar
     const total = Math.max(1, telemetry.tokens.total);
     const bar = document.createElement('div');
     bar.className = 'stam-tier-bar';
@@ -134,11 +137,18 @@ function renderChronicleSubTab(container, deps) {
         }
     }
 
+    // U1: Busy state prevents overlapping manual flushes
     const flushBtn = document.createElement('button');
     flushBtn.type = 'button';
     flushBtn.className = 'stam-btn stam-btn-primary';
-    flushBtn.textContent = 'Compact & Checkpoint';
-    flushBtn.addEventListener('click', () => onManualEpochFlush?.());
+    flushBtn.disabled = Boolean(isFlushBusy);
+    flushBtn.textContent = isFlushBusy ? 'Compacting...' : 'Compact & Checkpoint';
+    flushBtn.addEventListener('click', () => {
+        if (flushBtn.disabled) return;
+        flushBtn.disabled = true;
+        flushBtn.textContent = 'Compacting...';
+        onManualEpochFlush?.();
+    });
     cacheCard.append(flushBtn);
     container.append(cacheCard);
 
@@ -243,167 +253,17 @@ function renderChronicleSubTab(container, deps) {
     sidecarBtn.addEventListener('click', () => {
         store.updateSettings({ sidecarEnabled: !settings.sidecarEnabled });
     });
-    cfgCard.append(modeSelect, sidecarBtn);
+
+    const stripBtn = document.createElement('button');
+    stripBtn.type = 'button';
+    stripBtn.className = `stam-btn${settings.stripChoicesFromDisplay ? ' stam-btn-active' : ''}`;
+    stripBtn.textContent = settings.stripChoicesFromDisplay
+        ? 'Hide <choices> in Chat: ON'
+        : 'Hide <choices> in Chat: OFF';
+    stripBtn.addEventListener('click', () => {
+        store.updateSettings({ stripChoicesFromDisplay: !settings.stripChoicesFromDisplay });
+    });
+
+    cfgCard.append(modeSelect, sidecarBtn, stripBtn);
     container.append(cfgCard);
-}
-
-function renderSavesSubTab(container, deps, renderCheckpoints, rerender) {
-    const {
-        campaign,
-        store,
-        onToast,
-        onOpenWorldWizard,
-        onOpenPersonaWizard,
-        onSaveCheckpoint,
-        onRewindCheckpoint,
-        onForkCheckpoint,
-    } = deps;
-
-    // 1. Mobile Wizards Launcher Card
-    const wizCard = document.createElement('section');
-    wizCard.className = 'stam-card';
-    const wizTitle = document.createElement('h3');
-    wizTitle.className = 'stam-card-title';
-    wizTitle.textContent = 'Campaign Wizards';
-    const wizRow = document.createElement('div');
-    wizRow.className = 'stam-roller-row';
-    if (typeof onOpenWorldWizard === 'function') {
-        const wBtn = document.createElement('button');
-        wBtn.type = 'button';
-        wBtn.className = 'stam-btn stam-btn-primary';
-        wBtn.textContent = '🌍 World Builder';
-        wBtn.addEventListener('click', onOpenWorldWizard);
-        wizRow.append(wBtn);
-    }
-    if (typeof onOpenPersonaWizard === 'function') {
-        const pBtn = document.createElement('button');
-        pBtn.type = 'button';
-        pBtn.className = 'stam-btn';
-        pBtn.textContent = '✨ Persona Creator';
-        pBtn.addEventListener('click', onOpenPersonaWizard);
-        wizRow.append(pBtn);
-    }
-    wizCard.append(wizTitle, wizRow);
-    container.append(wizCard);
-
-    // 2. Branching Checkpoints Tree & State-Diff Preview
-    renderCheckpoints(container, {
-        campaign,
-        onSaveCheckpoint: () => onSaveCheckpoint?.(),
-        onRewind: (id) => onRewindCheckpoint?.(id),
-        onFork: (id) => onForkCheckpoint?.(id),
-        onRerender: rerender,
-    });
-
-    // 3. Saved Campaigns Registry
-    const listCard = document.createElement('section');
-    listCard.className = 'stam-card';
-    const listHead = document.createElement('div');
-    listHead.className = 'stam-card-header';
-    const listTitle = document.createElement('h3');
-    listTitle.className = 'stam-card-title';
-    listTitle.textContent = 'All Saved Campaigns';
-    const unbindBtn = document.createElement('button');
-    unbindBtn.type = 'button';
-    unbindBtn.className = 'stam-btn stam-btn-danger';
-    unbindBtn.textContent = 'Unbind Chat';
-    unbindBtn.addEventListener('click', async () => {
-        await store.unbindCurrentChat();
-        onToast({ message: 'Chat unbound (Adventure Mode dormant).', tone: 'info' });
-    });
-    listHead.append(listTitle, unbindBtn);
-    listCard.append(listHead);
-
-    for (const item of store.listCampaigns()) {
-        const row = document.createElement('div');
-        row.className = 'stam-item-card';
-        const top = document.createElement('div');
-        top.className = 'stam-card-header';
-        const info = document.createElement('div');
-        const t = document.createElement('div');
-        t.style.fontWeight = '700';
-        t.textContent = item.title;
-        const m = document.createElement('div');
-        m.className = 'stam-muted';
-        m.textContent = `${item.playerName} · ${item.progressionMode} · Day ${item.day}`;
-        info.append(t, m);
-        top.append(info);
-        if (item.campaignId === campaign.campaignId) {
-            const badge = document.createElement('span');
-            badge.className = 'stam-badge stam-badge-ok';
-            badge.textContent = 'Active';
-            top.append(badge);
-        }
-        const actions = document.createElement('div');
-        actions.className = 'stam-item-actions';
-        if (item.campaignId !== campaign.campaignId) {
-            const bindBtn = document.createElement('button');
-            bindBtn.type = 'button';
-            bindBtn.className = 'stam-btn stam-btn-primary';
-            bindBtn.textContent = 'Bind Here';
-            bindBtn.addEventListener('click', async () => {
-                await store.bindCampaignToCurrentChat(item.campaignId);
-                onToast({ message: `Switched to ${item.title}`, tone: 'ok' });
-            });
-            actions.append(bindBtn);
-        }
-        const exportBtn = document.createElement('button');
-        exportBtn.type = 'button';
-        exportBtn.className = 'stam-btn';
-        exportBtn.textContent = 'Export JSON';
-        exportBtn.addEventListener('click', () => {
-            triggerJsonDownload(`${item.campaignId}.json`, store.exportCampaign(item.campaignId));
-            onToast({ message: `Exported ${item.title}`, tone: 'ok' });
-        });
-        const delBtn = document.createElement('button');
-        delBtn.type = 'button';
-        delBtn.className = 'stam-btn stam-btn-danger';
-        delBtn.textContent = 'Delete';
-        delBtn.addEventListener('click', async () => {
-            await store.deleteCampaign(item.campaignId);
-            onToast({ message: `Deleted ${item.title}`, tone: 'warn' });
-        });
-        actions.append(exportBtn, delBtn);
-        row.append(top, actions);
-        listCard.append(row);
-    }
-    container.append(listCard);
-
-    // 4. Import Campaign JSON
-    const importCard = document.createElement('section');
-    importCard.className = 'stam-card';
-    const impTitle = document.createElement('h3');
-    impTitle.className = 'stam-card-title';
-    impTitle.textContent = 'Import Campaign JSON';
-    const impText = document.createElement('textarea');
-    impText.className = 'stam-textarea';
-    impText.placeholder = 'Paste exported campaign JSON here...';
-    const impBtn = document.createElement('button');
-    impBtn.type = 'button';
-    impBtn.className = 'stam-btn';
-    impBtn.textContent = 'Import & Bind';
-    impBtn.addEventListener('click', async () => {
-        const res = await store.importCampaign(impText.value, { bindToCurrentChat: true });
-        if (!res.ok) {
-            onToast({ message: `Import failed: ${res.errors.join(' ')}`, tone: 'error' });
-            return;
-        }
-        impText.value = '';
-        onToast({ message: `Imported "${res.campaign.title}"`, tone: 'ok' });
-    });
-    importCard.append(impTitle, impText, impBtn);
-    container.append(importCard);
-}
-
-function triggerJsonDownload(filename, jsonText) {
-    if (typeof document === 'undefined' || typeof URL === 'undefined') return;
-    const blob = new Blob([jsonText], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

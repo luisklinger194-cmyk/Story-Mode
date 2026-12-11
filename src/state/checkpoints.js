@@ -5,22 +5,31 @@
 
 import { buildTier1Prompt } from '../prompt/assembler.js';
 import { generateCampaignId } from './migrations.js';
+import { validateCampaignCoreSlice } from './validators.js';
+
+const DEFAULT_MAX_CHECKPOINTS = 50;
 
 /**
  * Captures a complete, self-contained message-indexed Checkpoint snapshot of CampaignState.
+ * Uses a monotonic sequence counter stored in `memory.nextCheckpointSeq` so IDs never collide
+ * even after trimming to max checkpoints (B11), and stores `chronicleCount` to avoid O(N^2)
+ * chronicle duplication across checkpoints (P1).
  * @param {Record<string, any>} campaign
  * @param {Object} [options]
  * @param {string} [options.label]
+ * @param {number} [options.epoch]
  * @param {number} [options.messageIndex]
  * @param {string | null} [options.parentCheckpointId]
  * @param {string} [options.branchName]
+ * @param {number} [options.maxCheckpoints]
  * @returns {{ updatedCampaign: Record<string, any>, checkpoint: Record<string, any> }}
  */
 export function createCheckpoint(campaign, options = {}) {
     const next = structuredClone(campaign);
     if (!Array.isArray(next.checkpoints)) next.checkpoints = [];
+    if (!next.memory || typeof next.memory !== 'object') next.memory = {};
 
-    const memoryEpoch = Number(next.memory?.epochCounter ?? 1);
+    const memoryEpoch = Number(next.memory.epochCounter ?? 1);
     const epoch =
         typeof options.epoch === 'number' && Number.isFinite(options.epoch)
             ? Math.floor(options.epoch)
@@ -29,17 +38,25 @@ export function createCheckpoint(campaign, options = {}) {
     const messageIndex =
         typeof options.messageIndex === 'number'
             ? options.messageIndex
-            : Number(next.memory?.lastFlushedMessageIndex ?? -1);
+            : Number(next.memory.lastFlushedMessageIndex ?? -1);
     const parentCheckpointId =
         options.parentCheckpointId !== undefined
             ? options.parentCheckpointId
-            : (next.memory?.activeCheckpointId ??
+            : (next.memory.activeCheckpointId ??
               next.checkpoints[next.checkpoints.length - 1]?.checkpointId ??
               null);
-    const branchName = String(options.branchName ?? next.memory?.branchName ?? 'main').trim() || 'main';
-    const seq = next.checkpoints.length + 1;
+    const branchName = String(options.branchName ?? next.memory.branchName ?? 'main').trim() || 'main';
+
+    // Monotonic sequence counter guarantees unique checkpoint IDs beyond the 50-entry trim cap (B11)
+    const maxExistingSeq = next.checkpoints.reduce((acc, cp) => {
+        const m = /_(\d+)$/.exec(String(cp?.checkpointId ?? ''));
+        return Math.max(acc, m ? Number(m[1]) : 0);
+    }, next.checkpoints.length);
+    const storedNext = Number(next.memory.nextCheckpointSeq ?? 0);
+    const seq = Math.max(maxExistingSeq + 1, Number.isFinite(storedNext) && storedNext > 0 ? Math.floor(storedNext) : 1);
     const checkpointId = `chk_ep${epoch}_m${Math.max(0, messageIndex + 1)}_${seq}`;
 
+    const chronicleLen = Array.isArray(next.memory.globalChronicle) ? next.memory.globalChronicle.length : 0;
     const checkpoint = {
         checkpointId,
         parentCheckpointId,
@@ -55,21 +72,23 @@ export function createCheckpoint(campaign, options = {}) {
             npcs: structuredClone(next.npcs),
             world: structuredClone(next.world),
             memory: {
-                globalChronicle: structuredClone(next.memory?.globalChronicle ?? []),
+                chronicleCount: chronicleLen,
                 epochCounter: memoryEpoch,
-                turnsSinceFlush: Number(next.memory?.turnsSinceFlush ?? 0),
-                lastFlushedMessageIndex: Number(next.memory?.lastFlushedMessageIndex ?? -1),
-                volatileDeltas: structuredClone(next.memory?.volatileDeltas ?? []),
+                turnsSinceFlush: Number(next.memory.turnsSinceFlush ?? 0),
+                lastFlushedMessageIndex: Number(next.memory.lastFlushedMessageIndex ?? -1),
+                volatileDeltas: structuredClone(next.memory.volatileDeltas ?? []),
             },
         },
     };
 
+    const maxKeep = Math.max(5, Math.min(50, Math.floor(Number(options.maxCheckpoints ?? DEFAULT_MAX_CHECKPOINTS))));
     next.checkpoints.push(checkpoint);
-    if (next.checkpoints.length > 50) {
-        next.checkpoints = next.checkpoints.slice(-50);
+    if (next.checkpoints.length > maxKeep) {
+        next.checkpoints = next.checkpoints.slice(-maxKeep);
     }
     next.memory.activeCheckpointId = checkpointId;
     next.memory.branchName = branchName;
+    next.memory.nextCheckpointSeq = seq + 1;
 
     return { updatedCampaign: next, checkpoint };
 }
@@ -226,14 +245,22 @@ export function rewindToCheckpoint(campaign, checkpointId) {
 
     const next = structuredClone(campaign);
     const snap = target.snapshot;
+    const validatedCore = validateCampaignCoreSlice(snap, campaign?.progressionMode ?? 'simple_level');
 
-    if (snap.calendar) next.calendar = structuredClone(snap.calendar);
-    if (snap.player) next.player = structuredClone(snap.player);
-    if (snap.npcs) next.npcs = structuredClone(snap.npcs);
-    if (snap.world) next.world = structuredClone(snap.world);
+    next.calendar = validatedCore.calendar;
+    next.player = validatedCore.player;
+    next.npcs = validatedCore.npcs;
+    next.world = validatedCore.world;
 
     if (snap.memory) {
-        next.memory.globalChronicle = structuredClone(snap.memory.globalChronicle ?? []);
+        if (Array.isArray(snap.memory.globalChronicle)) {
+            next.memory.globalChronicle = structuredClone(snap.memory.globalChronicle);
+        } else if (typeof snap.memory.chronicleCount === 'number' && Number.isFinite(snap.memory.chronicleCount)) {
+            next.memory.globalChronicle = (next.memory.globalChronicle ?? []).slice(
+                0,
+                Math.max(0, Math.floor(snap.memory.chronicleCount)),
+            );
+        }
         next.memory.epochCounter = Number(snap.memory.epochCounter ?? target.epoch ?? 1);
         next.memory.turnsSinceFlush = Number(snap.memory.turnsSinceFlush ?? 0);
         next.memory.lastFlushedMessageIndex = Number(
@@ -273,6 +300,8 @@ export function forkCampaignFromCheckpoint(campaign, checkpointId, options = {})
     forked.title =
         String(options.newTitle ?? `${campaign.title} (${branchName})`).trim().slice(0, 120);
     forked.memory.branchName = branchName;
+    if (!forked.meta || typeof forked.meta !== 'object') forked.meta = {};
+    forked.meta.boundChatId = null;
 
     // Keep ancestor chain up to the forked checkpoint cleanly
     const byId = new Map((campaign.checkpoints ?? []).map((c) => [c.checkpointId, c]));

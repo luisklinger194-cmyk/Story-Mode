@@ -1,12 +1,14 @@
 /**
  * @fileoverview Async Post-Turn Sidecar Delta Extractor (SPEC §4.2, AGENTS.md Invariant #6).
- * Extracts strictly validated JSON deltas, produces one-tap Undo snapshots,
+ * Extracts strictly validated JSON deltas, produces full Undo snapshots (including world state),
  * never mutates Tier 0 / Tier 1 cached prefixes, and fails gracefully with retry support.
  */
 
 import { tickConflictClock } from '../engine/conflicts.js';
 import { applyInventoryOps } from '../engine/inventory.js';
+import { clampRelationshipScore } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
+import { isSafeIdentifier, normalizeNpcStatus, SEASONS } from '../state/constants.js';
 import { extractJsonPayload, validateSidecarDelta } from '../state/validators.js';
 
 export const SIDECAR_SYSTEM_PROMPT = [
@@ -16,8 +18,8 @@ export const SIDECAR_SYSTEM_PROMPT = [
     '{',
     '  "resourceDeltas": { "hp": number, "energy": number, "currency": number },',
     '  "inventoryOps": [{ "op": "add|remove|consume|equip|unequip", "item": { "name": string, "category": "weapon|armor|consumable|key|misc", "quantity": number, "legalityTags": string[] }, "itemId": string, "name": string, "quantity": number, "slot": string }],',
-    '  "progressionOps": { "milestone": boolean, "reason": string, "addTrait": string },',
-    '  "npcDeltas": [{ "npcId": string, "name": string, "role": string, "trustDelta": number, "addedFact": string, "summary": string }],',
+    '  "progressionOps": { "milestone": boolean, "reason": string, "addTrait": string, "skillTicks": [{ "skillId": string, "name": string, "ticks": number }] },',
+    '  "npcDeltas": [{ "npcId": string, "name": string, "role": string, "trustDelta": number, "fearDelta": number, "affinityDelta": number, "addedFact": string, "newStatus": "alive|injured|missing|imprisoned|dead|unknown", "summary": string }],',
     '  "lawAndConflictOps": { "bountyDeltas": { "polityId": number }, "clockTicks": [{ "conflictId": string, "delta": number, "reason": string }] },',
     '  "timeElapsedHours": number,',
     '  "summary": string',
@@ -74,10 +76,7 @@ export function buildSidecarPrompt(campaign, recentTurns = []) {
  * @param {(req: Record<string, any>) => Promise<string>} params.generateRaw
  * @param {number} [params.timeoutMs]
  * @param {string} [params.connectionProfile]
- * @returns {Promise<
- *   | { ok: true, delta: Record<string, any>, rawText: string }
- *   | { ok: false, error: string, retryPayload: { recentTurns: Array<{ role: string, content: string }> } }
- * >}
+ * @param {number} [params.maxTokens]
  */
 export async function extractTurnDelta({
     campaign,
@@ -85,6 +84,7 @@ export async function extractTurnDelta({
     generateRaw,
     timeoutMs = 15000,
     connectionProfile = '',
+    maxTokens = 1024,
 }) {
     const retryPayload = { recentTurns: structuredClone(recentTurns) };
     if (typeof generateRaw !== 'function') {
@@ -109,15 +109,14 @@ export async function extractTurnDelta({
                 prompt,
                 systemPrompt: SIDECAR_SYSTEM_PROMPT,
                 connectionProfile: connectionProfile || undefined,
+                maxTokens,
                 signal: controller?.signal,
             }),
             timeoutPromise,
         ]);
 
         const extracted = extractJsonPayload(rawText);
-        if (!extracted.ok) {
-            return { ok: false, error: extracted.error, retryPayload };
-        }
+        if (!extracted.ok) return { ok: false, error: extracted.error, retryPayload };
 
         const validated = validateSidecarDelta(extracted.data);
         if (!validated.ok) {
@@ -127,48 +126,57 @@ export async function extractTurnDelta({
                 retryPayload,
             };
         }
-
         return { ok: true, delta: validated.value, rawText: String(rawText) };
     } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         return { ok: false, error: `Sidecar call failed: ${message}`, retryPayload };
     } finally {
-        if (timerId !== null) {
-            clearTimeout(timerId);
-        }
+        if (timerId !== null) clearTimeout(timerId);
     }
 }
 
 /**
- * Advances campaign calendar deterministically by whole/fractional hours.
- * @param {{ day: number, hour: number, season: string, era: string }} calendar
+ * Advances campaign calendar deterministically by whole or fractional hours, carrying
+ * `hourRemainder` across turns and rotating `season` every 90 days (B15).
+ * @param {{ day: number, hour: number, hourRemainder?: number, season: string, era: string }} calendar
  * @param {number} hours
- * @returns {{ day: number, hour: number, season: string, era: string }}
  */
-function advanceCalendar(calendar, hours) {
-    const wholeHours = Math.floor(hours);
-    if (wholeHours <= 0) return { ...calendar };
+export function advanceCalendar(calendar, hours) {
+    if (typeof hours !== 'number' || !Number.isFinite(hours) || hours <= 0) {
+        return { ...calendar, hourRemainder: Number(calendar.hourRemainder ?? 0) };
+    }
+    const accumulated = Number(calendar.hourRemainder ?? 0) + hours;
+    const wholeHours = Math.floor(accumulated);
+    const nextRemainder = Number((accumulated - wholeHours).toFixed(4));
     const totalHours = (calendar.hour ?? 0) + wholeHours;
     const daysAdded = Math.floor(totalHours / 24);
+    const prevDay = Math.max(1, Math.floor(calendar.day ?? 1));
+    const nextDay = prevDay + daysAdded;
+
+    let nextSeason = calendar.season || 'Autumn';
+    const seasonSteps = Math.floor((nextDay - 1) / 90) - Math.floor((prevDay - 1) / 90);
+    if (seasonSteps > 0) {
+        const curIdx = SEASONS.indexOf(nextSeason);
+        const startIdx = curIdx >= 0 ? curIdx : 2;
+        nextSeason = SEASONS[(startIdx + seasonSteps) % SEASONS.length];
+    }
+
     return {
         ...calendar,
-        day: (calendar.day ?? 1) + daysAdded,
+        day: nextDay,
         hour: totalHours % 24,
+        hourRemainder: nextRemainder,
+        season: nextSeason,
     };
 }
 
 /**
- * Applies a strictly validated Sidecar Delta to a cloned CampaignState, producing an Undo snapshot
- * and compact Event Chip summary. Guarantees `cachedTier0` and `cachedTier1` stay untouched.
+ * Applies a strictly validated Sidecar Delta to a cloned CampaignState, producing a complete
+ * Undo snapshot (including world state, B7) and compact Event Chip summary.
+ * Guarantees `cachedTier0` and `cachedTier1` stay untouched and blocks prototype pollution (S1).
  * @param {Record<string, any>} campaign
  * @param {Record<string, any>} delta
- * @param {{ progressionStrategy?: Record<string, any>, messageIndex?: number, pendingRollSummary?: string | null }} [options]
- * @returns {{
- *   updatedCampaign: Record<string, any>,
- *   undoSnapshot: Record<string, any>,
- *   chipSummary: { messageIndex: number, parts: string[], details: string[], rollSummary: string | null, reverted: boolean },
- *   notifications: string[]
- * }}
+ * @param {{ progressionStrategy?: Record<string, any>, messageIndex?: number, pendingRollSummary?: string | null, incrementTurn?: boolean }} [options]
  */
 export function applyValidatedDelta(campaign, delta, options = {}) {
     const strategy = options.progressionStrategy ?? getProgressionStrategy(campaign?.progressionMode);
@@ -178,10 +186,12 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
         messageIndex,
         player: structuredClone(campaign.player),
         calendar: structuredClone(campaign.calendar),
+        world: structuredClone(campaign.world),
         npcs: structuredClone(campaign.npcs),
         conflicts: structuredClone(campaign.world?.conflicts ?? []),
         volatileDeltas: structuredClone(campaign.memory?.volatileDeltas ?? []),
         turnsSinceFlush: Number(campaign.memory?.turnsSinceFlush ?? 0),
+        appliedDelta: structuredClone(delta),
     };
 
     let next = structuredClone(campaign);
@@ -191,16 +201,12 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     /** @type {string[]} */
     const notifications = [];
 
-    if (options.pendingRollSummary) {
-        chipParts.push(options.pendingRollSummary);
-    }
+    if (options.pendingRollSummary) chipParts.push(options.pendingRollSummary);
 
     // 1. Resource Deltas
     const rd = delta.resourceDeltas ?? {};
     const res = next.player.resources;
-    if (typeof rd.maxHp === 'number' && rd.maxHp !== 0) {
-        res.maxHp = Math.max(1, res.maxHp + Math.trunc(rd.maxHp));
-    }
+    if (typeof rd.maxHp === 'number' && rd.maxHp !== 0) res.maxHp = Math.max(1, res.maxHp + Math.trunc(rd.maxHp));
     if (typeof rd.hp === 'number' && rd.hp !== 0) {
         const before = res.hp;
         res.hp = Math.max(0, Math.min(res.maxHp, res.hp + Math.trunc(rd.hp)));
@@ -242,31 +248,32 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
         notifications.push(...progResult.notifications);
     }
 
-    // 4. NPC Deltas & Mid-Epoch Stubs (NEVER mutate cachedTier1!)
+    // 4. NPC Deltas & Mid-Epoch Stubs (guarded by isSafeIdentifier + Object.hasOwn, S1; clamped scores, B15)
     if (Array.isArray(delta.npcDeltas)) {
         for (const npcDelta of delta.npcDeltas) {
-            const existing = next.npcs?.[npcDelta.npcId];
+            if (!isSafeIdentifier(npcDelta?.npcId)) continue;
+            const npcId = npcDelta.npcId.trim();
+            const existing = next.npcs && Object.hasOwn(next.npcs, npcId) ? next.npcs[npcId] : null;
             if (existing) {
                 if (!existing.relationship) existing.relationship = { trust: 0, fear: 0, affinity: 0, debts: [] };
-                existing.relationship.trust = (existing.relationship.trust ?? 0) + (npcDelta.trustDelta ?? 0);
-                existing.relationship.fear = (existing.relationship.fear ?? 0) + (npcDelta.fearDelta ?? 0);
-                existing.relationship.affinity =
-                    (existing.relationship.affinity ?? 0) + (npcDelta.affinityDelta ?? 0);
+                existing.relationship.trust = clampRelationshipScore(
+                    (existing.relationship.trust ?? 0) + (npcDelta.trustDelta ?? 0),
+                );
+                existing.relationship.fear = clampRelationshipScore(
+                    (existing.relationship.fear ?? 0) + (npcDelta.fearDelta ?? 0),
+                );
+                existing.relationship.affinity = clampRelationshipScore(
+                    (existing.relationship.affinity ?? 0) + (npcDelta.affinityDelta ?? 0),
+                );
                 if (npcDelta.addedFact && Array.isArray(existing.knownFacts)) {
                     if (!existing.knownFacts.some((f) => f.toLowerCase() === npcDelta.addedFact.toLowerCase())) {
                         existing.knownFacts.push(npcDelta.addedFact);
                     }
                 }
-                if (npcDelta.newStatus) {
-                    existing.status = npcDelta.newStatus;
-                }
+                const normalizedStatus = normalizeNpcStatus(npcDelta.newStatus);
+                if (normalizedStatus) existing.status = normalizedStatus;
                 const label = `${existing.name}: ${npcDelta.summary || npcDelta.addedFact || 'standing updated'}`;
-                next.memory.volatileDeltas.push({
-                    messageIndex,
-                    kind: 'npc_delta',
-                    npcId: existing.npcId,
-                    summary: label,
-                });
+                next.memory.volatileDeltas.push({ messageIndex, kind: 'npc_delta', npcId: existing.npcId, summary: label });
                 chipParts.push(`${existing.name} Δ`);
             } else {
                 const stub = `NPC Stub [${npcDelta.name}${npcDelta.role ? ` - ${npcDelta.role}` : ''}]: ${
@@ -275,7 +282,7 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
                 next.memory.volatileDeltas.push({
                     messageIndex,
                     kind: 'npc_stub',
-                    npcId: npcDelta.npcId,
+                    npcId,
                     name: npcDelta.name,
                     role: npcDelta.role || 'Encountered Contact',
                     addedFact: npcDelta.addedFact || '',
@@ -289,8 +296,9 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     // 5. Law & Conflict Ops
     const lc = delta.lawAndConflictOps ?? { bountyDeltas: {}, clockTicks: [] };
     for (const [polId, amount] of Object.entries(lc.bountyDeltas ?? {})) {
-        if (!polId || !amount) continue;
-        const nextVal = Math.max(0, (next.player.bounties[polId] ?? 0) + Math.trunc(amount));
+        if (!isSafeIdentifier(polId) || !amount) continue;
+        const prevBounty = Object.hasOwn(next.player.bounties, polId) ? next.player.bounties[polId] : 0;
+        const nextVal = Math.max(0, prevBounty + Math.trunc(amount));
         if (nextVal === 0) delete next.player.bounties[polId];
         else next.player.bounties[polId] = nextVal;
         chipParts.push(`Bounty ${amount > 0 ? '+' : ''}${amount}g`);
@@ -309,10 +317,13 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
         }
     }
 
-    // 6. Calendar
+    // 6. Calendar (carries fractional hours & rotates seasons, B15)
     if (typeof delta.timeElapsedHours === 'number' && delta.timeElapsedHours > 0) {
         next.calendar = advanceCalendar(next.calendar, delta.timeElapsedHours);
-        chipParts.push(`+${Math.floor(delta.timeElapsedHours)}h`);
+        const hLabel = Number.isInteger(delta.timeElapsedHours)
+            ? `+${delta.timeElapsedHours}h`
+            : `+${delta.timeElapsedHours}h`;
+        chipParts.push(hLabel);
     }
 
     if (delta.summary || chipParts.length > 0) {
@@ -322,7 +333,9 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
             summary: delta.summary || chipParts.join(' · '),
         });
     }
-    next.memory.turnsSinceFlush = Number(next.memory.turnsSinceFlush ?? 0) + 1;
+    if (options.incrementTurn !== false) {
+        next.memory.turnsSinceFlush = Number(next.memory.turnsSinceFlush ?? 0) + 1;
+    }
 
     // Enforce Tier 0 & Tier 1 prefix immutability explicitly
     next.memory.cachedTier0 = campaign.memory.cachedTier0;
