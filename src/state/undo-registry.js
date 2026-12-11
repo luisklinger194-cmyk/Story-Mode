@@ -23,22 +23,26 @@ const MAX_UNDO_ENTRIES = 30;
  */
 export function buildMessageKey(msg, fallbackIndex = -1) {
     if (!msg || typeof msg !== 'object') return `idx_${fallbackIndex}`;
+    if (typeof msg.id === 'string' && msg.id.trim()) return `id_${msg.id.trim()}`;
     const sendDate = msg.send_date ? String(msg.send_date) : '';
-    const role = msg.is_user ? 'u' : 'a';
+    const role = msg.role === 'user' || msg.is_user ? 'u' : 'a';
     const firstSwipe = Array.isArray(msg.swipes) && typeof msg.swipes[0] === 'string'
         ? msg.swipes[0]
-        : String(msg.mes ?? '');
+        : String(msg.content ?? msg.mes ?? '');
     const sig = fingerprintText(`${role}|${sendDate}|${firstSwipe.slice(0, 160)}`);
     return sendDate ? `msg_${sendDate}_${sig}` : `msg_${fallbackIndex}_${sig}`;
 }
 
 /**
- * Extracts active swipe identifier from a SillyTavern chat message.
+ * Extracts active swipe identifier from a message.
  * @param {Record<string, any> | null | undefined} msg
  * @returns {number}
  */
 export function getMessageSwipeId(msg) {
     if (!msg || typeof msg !== 'object') return 0;
+    if (typeof msg.activeSwipeId === 'number' && Number.isFinite(msg.activeSwipeId)) {
+        return msg.activeSwipeId;
+    }
     return typeof msg.swipe_id === 'number' && Number.isFinite(msg.swipe_id) ? msg.swipe_id : 0;
 }
 

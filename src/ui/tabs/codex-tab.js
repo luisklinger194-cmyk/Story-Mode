@@ -4,6 +4,7 @@
  */
 
 import { computeCacheTelemetry } from '../../prompt/telemetry.js';
+import { isFeatureEnabled } from '../../state/features.js';
 import { createCharactersSubTabRenderer } from './codex-characters.js';
 import { createCheckpointsUiRenderer } from './codex-checkpoints.js';
 import { renderQuestsSubTab } from './codex-quests.js';
@@ -24,16 +25,19 @@ export function createCodexTabRenderer() {
         const { campaign, store, onToast } = deps;
         container.replaceChildren();
         const rerender = () =>
-            renderCodexTab(container, { ...deps, campaign: store.getBoundCampaign() ?? campaign });
+            renderCodexTab(container, { ...deps, campaign: store.getActiveCampaign() ?? campaign });
+
+        const tabs = [
+            ...(isFeatureEnabled(campaign, 'npcMemory') ? [{ id: 'characters', label: 'Characters' }] : []),
+            ...(isFeatureEnabled(campaign, 'quests') ? [{ id: 'quests', label: 'Quests' }] : []),
+            { id: 'chronicle', label: 'Chronicle & Settings' },
+            { id: 'saves', label: 'Saves & Setup' },
+        ];
+        if (!tabs.some((t) => t.id === subTab)) subTab = /** @type {any} */ (tabs[0].id);
 
         const switcher = document.createElement('div');
         switcher.className = 'stam-filter-bar';
-        for (const entry of [
-            { id: 'characters', label: 'Characters' },
-            { id: 'quests', label: 'Quests' },
-            { id: 'chronicle', label: 'Chronicle' },
-            { id: 'saves', label: 'Saves & Setup' },
-        ]) {
+        for (const entry of tabs) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `stam-filter-btn${subTab === entry.id ? ' stam-btn-active' : ''}`;
@@ -52,7 +56,9 @@ export function createCodexTabRenderer() {
                 campaign,
                 store,
                 onToast,
-                onGeneratePortrait: deps.onGeneratePortrait,
+                onGeneratePortrait: isFeatureEnabled(campaign, 'mediaGeneration')
+                    ? deps.onGeneratePortrait
+                    : undefined,
                 onRerender: rerender,
             });
             return;

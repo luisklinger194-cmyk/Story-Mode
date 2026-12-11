@@ -1,6 +1,6 @@
 /**
- * @fileoverview Saves, Wizards, Branching Checkpoints, Export/Import & Multi-Chat Conflict UI
- * for the Codex Tab (B17, I2, U1, R2).
+ * @fileoverview Standalone Saves, Studio Launcher, Branching Checkpoints, and Export/Import UI
+ * for the Codex Tab. Replaces all legacy chat-binding controls with standalone adventure switching.
  */
 
 /**
@@ -15,7 +15,8 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
         campaign,
         store,
         onToast,
-        onOpenWorldWizard,
+        onOpenStudio,
+        onOpenLobby,
         onOpenPersonaWizard,
         onSaveCheckpoint,
         onRewindCheckpoint,
@@ -23,23 +24,31 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
     } = deps;
 
     /** @type {string | null} */
-    let confirmDeleteId = deps.getConfirmDeleteId?.() ?? null;
+    const confirmDeleteId = deps.getConfirmDeleteId?.() ?? null;
 
-    // 1. Mobile Wizards Launcher Card
+    // 1. Adventure Setup & Studio Launcher Card
     const wizCard = document.createElement('section');
     wizCard.className = 'stam-card';
     const wizTitle = document.createElement('h3');
     wizTitle.className = 'stam-card-title';
-    wizTitle.textContent = 'Campaign Wizards';
+    wizTitle.textContent = 'Adventure Studio & Setup';
     const wizRow = document.createElement('div');
     wizRow.className = 'stam-roller-row';
-    if (typeof onOpenWorldWizard === 'function') {
-        const wBtn = document.createElement('button');
-        wBtn.type = 'button';
-        wBtn.className = 'stam-btn stam-btn-primary';
-        wBtn.textContent = '🌍 World Builder';
-        wBtn.addEventListener('click', onOpenWorldWizard);
-        wizRow.append(wBtn);
+
+    if (typeof onOpenStudio === 'function') {
+        const editBtn = document.createElement('button');
+        editBtn.type = 'button';
+        editBtn.className = 'stam-btn stam-btn-primary';
+        editBtn.textContent = '🛠 Edit World & Features';
+        editBtn.addEventListener('click', () => onOpenStudio(campaign.campaignId));
+        wizRow.append(editBtn);
+
+        const newBtn = document.createElement('button');
+        newBtn.type = 'button';
+        newBtn.className = 'stam-btn';
+        newBtn.textContent = '🌍 New World Studio';
+        newBtn.addEventListener('click', () => onOpenStudio(null));
+        wizRow.append(newBtn);
     }
     if (typeof onOpenPersonaWizard === 'function') {
         const pBtn = document.createElement('button');
@@ -61,23 +70,24 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
         onRerender: rerender,
     });
 
-    // 3. Saved Campaigns Registry
+    // 3. All Standalone Adventures Registry
     const listCard = document.createElement('section');
     listCard.className = 'stam-card';
     const listHead = document.createElement('div');
     listHead.className = 'stam-card-header';
     const listTitle = document.createElement('h3');
     listTitle.className = 'stam-card-title';
-    listTitle.textContent = 'All Saved Campaigns';
-    const unbindBtn = document.createElement('button');
-    unbindBtn.type = 'button';
-    unbindBtn.className = 'stam-btn stam-btn-danger';
-    unbindBtn.textContent = 'Unbind Chat';
-    unbindBtn.addEventListener('click', async () => {
-        await store.unbindCurrentChat();
-        onToast({ message: 'Chat unbound (Adventure Mode dormant).', tone: 'info' });
-    });
-    listHead.append(listTitle, unbindBtn);
+    listTitle.textContent = 'All Saved Adventures';
+    if (typeof onOpenLobby === 'function') {
+        const lobbyBtn = document.createElement('button');
+        lobbyBtn.type = 'button';
+        lobbyBtn.className = 'stam-btn';
+        lobbyBtn.textContent = '← Lobby';
+        lobbyBtn.addEventListener('click', onOpenLobby);
+        listHead.append(listTitle, lobbyBtn);
+    } else {
+        listHead.append(listTitle);
+    }
     listCard.append(listHead);
 
     for (const item of store.listCampaigns()) {
@@ -89,10 +99,9 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
         const t = document.createElement('div');
         t.style.fontWeight = '700';
         t.textContent = item.title;
-        const conflictChat = store.getConflictingChatId?.(item.campaignId);
         const m = document.createElement('div');
         m.className = 'stam-muted';
-        m.textContent = `${item.playerName} · ${item.progressionMode} · Day ${item.day}${conflictChat ? ' · Bound elsewhere' : ''}`;
+        m.textContent = `${item.playerName} · ${item.progressionMode} · Day ${item.day} · ${item.messageCount} msgs`;
         info.append(t, m);
         top.append(info);
         if (item.campaignId === campaign.campaignId) {
@@ -105,30 +114,26 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
         const actions = document.createElement('div');
         actions.className = 'stam-item-actions';
         if (item.campaignId !== campaign.campaignId) {
-            const bindBtn = document.createElement('button');
-            bindBtn.type = 'button';
-            bindBtn.className = 'stam-btn stam-btn-primary';
-            // I2: Offer Fork instead of silent shared binding when campaign is already bound to another chat
-            bindBtn.textContent = conflictChat ? 'Fork Here' : 'Bind Here';
-            bindBtn.addEventListener('click', async () => {
-                bindBtn.disabled = true;
-                try {
-                    if (conflictChat) {
-                        const forked = await store.forkCampaignForCurrentChat(item.campaignId);
-                        onToast({ message: `Forked "${forked.title}" into this chat`, tone: 'ok' });
-                    } else {
-                        await store.bindCampaignToCurrentChat(item.campaignId);
-                        onToast({ message: `Switched to ${item.title}`, tone: 'ok' });
-                    }
-                } catch (err) {
-                    bindBtn.disabled = false;
-                    onToast({ message: err instanceof Error ? err.message : String(err), tone: 'warn' });
-                }
+            const switchBtn = document.createElement('button');
+            switchBtn.type = 'button';
+            switchBtn.className = 'stam-btn stam-btn-primary';
+            switchBtn.textContent = 'Switch Here';
+            switchBtn.addEventListener('click', () => {
+                store.setActiveCampaign(item.campaignId);
+                onToast({ message: `Switched to "${item.title}"`, tone: 'ok' });
             });
-            actions.append(bindBtn);
+            actions.append(switchBtn);
         }
 
-        // B17: Catch validation errors cleanly inside Export click handler
+        const dupBtn = document.createElement('button');
+        dupBtn.type = 'button';
+        dupBtn.className = 'stam-btn';
+        dupBtn.textContent = 'Duplicate';
+        dupBtn.addEventListener('click', async () => {
+            const copy = await store.duplicateCampaign(item.campaignId);
+            onToast({ message: `Duplicated "${copy.title}"`, tone: 'ok' });
+        });
+
         const exportBtn = document.createElement('button');
         exportBtn.type = 'button';
         exportBtn.className = 'stam-btn';
@@ -146,7 +151,6 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
             }
         });
 
-        // U1: Two-tap confirmation before permanent deletion
         const isConfirming = confirmDeleteId === item.campaignId;
         const delBtn = document.createElement('button');
         delBtn.type = 'button';
@@ -162,7 +166,7 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
             await store.deleteCampaign(item.campaignId);
             onToast({ message: `Deleted ${item.title}`, tone: 'warn' });
         });
-        actions.append(exportBtn, delBtn);
+        actions.append(dupBtn, exportBtn, delBtn);
         if (isConfirming) {
             const cancelBtn = document.createElement('button');
             cancelBtn.type = 'button';
@@ -185,18 +189,18 @@ export function renderSavesSubTab(container, deps, renderCheckpoints, rerender) 
     importCard.className = 'stam-card';
     const impTitle = document.createElement('h3');
     impTitle.className = 'stam-card-title';
-    impTitle.textContent = 'Import Campaign JSON';
+    impTitle.textContent = 'Import Adventure JSON';
     const impText = document.createElement('textarea');
     impText.className = 'stam-textarea';
     impText.placeholder = 'Paste exported campaign JSON here...';
     const impBtn = document.createElement('button');
     impBtn.type = 'button';
     impBtn.className = 'stam-btn';
-    impBtn.textContent = 'Import & Bind';
+    impBtn.textContent = 'Import & Open';
     impBtn.addEventListener('click', async () => {
         impBtn.disabled = true;
         try {
-            const res = await store.importCampaign(impText.value, { bindToCurrentChat: true });
+            const res = await store.importCampaign(impText.value, { activate: true });
             if (!res.ok) {
                 onToast({ message: `Import failed: ${res.errors.join(' ')}`, tone: 'error' });
                 return;

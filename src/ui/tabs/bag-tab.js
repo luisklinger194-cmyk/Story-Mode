@@ -15,6 +15,7 @@ import {
     unequipItem,
 } from '../../engine/inventory.js';
 import { getActiveJurisdiction } from '../../prompt/assembler.js';
+import { isFeatureEnabled } from '../../state/features.js';
 import { renderShopSection } from './bag-shop.js';
 
 const FILTERS = [
@@ -299,6 +300,8 @@ export function createBagTabRenderer() {
             container.append(card);
         }
 
-        renderShopSection(container, { campaign, store, onToast, onTrade });
+        if (isFeatureEnabled(campaign, 'shops')) {
+            renderShopSection(container, { campaign, store, onToast, onTrade });
+        }
     };
 }

@@ -7,6 +7,7 @@
 import { resolvePlayerCheck } from '../../engine/conditions.js';
 import { getProgressionStrategy } from '../../engine/progression/index.js';
 import { computeLevelBonus, simpleLevelStrategy } from '../../engine/progression/simple-level.js';
+import { isFeatureEnabled } from '../../state/features.js';
 import { combatCard } from './character-combat.js';
 import { renderCharacterExtras } from './character-extras.js';
 import { renderPowerScalingSection, renderStatSkillSection } from './character-modes.js';
@@ -159,7 +160,9 @@ export function renderCharacterTab(
         });
     });
     container.append(resCard);
-    container.append(combatCard({ campaign, store, onToast, onStageRoll }));
+    if (isFeatureEnabled(campaign, 'combat')) {
+        container.append(combatCard({ campaign, store, onToast, onStageRoll }));
+    }
     const renderTail = () => renderCharacterExtras(container, { campaign, store, onToast, onStageRoll, onRest, groupMembers });
 
     // 3. Mode-Specific Progression Sheet

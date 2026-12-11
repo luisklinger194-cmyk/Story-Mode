@@ -112,7 +112,7 @@ export function createCampaignActions({
         handleSaveCheckpoint(campaignId) {
             const campaign = store.getCampaign(campaignId);
             if (!campaign) return;
-            const msgIdx = Math.max(-1, bridge.getChatMessages().length - 1);
+            const msgIdx = Math.max(-1, store.getMessages(campaignId).length - 1);
             const { updatedCampaign, checkpoint } = createCheckpoint(campaign, {
                 messageIndex: msgIdx,
                 label: `Day ${campaign.calendar.day} · Manual Checkpoint`,
@@ -148,9 +148,9 @@ export function createCampaignActions({
                 return;
             }
             store.clearUndoHistory(campaignId);
-            await store.registerCampaignObject(res.forkedCampaign, { bindToCurrentChat: true });
+            await store.registerCampaignObject(res.forkedCampaign, { activate: true });
             telemetryMonitor.acceptCurrentPrefix(res.forkedCampaign);
-            showToast({ message: `Forked & bound "${res.forkedCampaign.title}"`, tone: 'ok' });
+            showToast({ message: `Forked & opened "${res.forkedCampaign.title}"`, tone: 'ok' });
         },
 
         async handleGeneratePortrait(campaignId, npcId) {

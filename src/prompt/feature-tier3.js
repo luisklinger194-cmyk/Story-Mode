@@ -10,6 +10,7 @@ import { formatConditions } from '../engine/conditions.js';
 import { formatParty, listCompanions } from '../engine/party.js';
 import { formatActiveQuests } from '../engine/quests.js';
 import { formatShopsHere, getShopsAt } from '../engine/shops.js';
+import { isFeatureEnabled } from '../state/features.js';
 
 /**
  * @param {Record<string, any>} campaign
@@ -22,15 +23,17 @@ export function buildFeatureTier3Lines(campaign) {
     const push = (label, value) => {
         if (value) lines.push(`${label}: ${value}`);
     };
-    push('conditions', formatConditions(player.conditions));
-    push('abilities', formatAbilities(player.abilities));
-    push('party', formatParty(campaign));
-    push('active_quests', formatActiveQuests(player.quests));
-    push('shops_here', formatShopsHere(campaign?.world?.shops, nodeId));
-    const encounter = formatEncounter(campaign?.world?.encounter ?? null, player);
-    if (encounter) {
-        lines.push(`encounter: ${encounter}`);
-        lines.push('encounter_rules: HP and hits come from the dice in pre_resolved_check; do not invent damage numbers.');
+    if (isFeatureEnabled(campaign, 'conditions')) push('conditions', formatConditions(player.conditions));
+    if (isFeatureEnabled(campaign, 'abilities')) push('abilities', formatAbilities(player.abilities));
+    if (isFeatureEnabled(campaign, 'npcMemory')) push('party', formatParty(campaign));
+    if (isFeatureEnabled(campaign, 'quests')) push('active_quests', formatActiveQuests(player.quests));
+    if (isFeatureEnabled(campaign, 'shops')) push('shops_here', formatShopsHere(campaign?.world?.shops, nodeId));
+    if (isFeatureEnabled(campaign, 'combat')) {
+        const encounter = formatEncounter(campaign?.world?.encounter ?? null, player);
+        if (encounter) {
+            lines.push(`encounter: ${encounter}`);
+            lines.push('encounter_rules: HP and hits come from the dice in pre_resolved_check; do not invent damage numbers.');
+        }
     }
     return lines;
 }
@@ -44,18 +47,30 @@ export function buildFeatureSnapshot(campaign) {
     const player = campaign?.player ?? {};
     const nodeId = campaign?.world?.map?.currentNodeId ?? '';
     const snap = {};
-    const quests = (player.quests ?? [])
-        .filter((q) => q.status === 'active')
-        .map((q) => ({ id: q.id, title: q.title, open: q.objectives.filter((o) => !o.done).map((o) => o.text) }));
-    if (quests.length) snap.activeQuests = quests;
-    if (player.conditions?.length) snap.conditions = player.conditions.map((c) => c.name);
-    if (player.abilities?.length) snap.abilities = player.abilities.map((a) => a.name);
-    const party = listCompanions(campaign).map((c) => c.name);
-    if (party.length) snap.party = party;
-    const enc = campaign?.world?.encounter;
-    if (enc) snap.encounter = enc.combatants.filter((c) => c.side !== 'player').map((c) => `${c.name} ${c.hp}/${c.maxHp}`);
-    const shops = getShopsAt(campaign?.world?.shops, nodeId).map((s) => s.name);
-    if (shops.length) snap.shopsHere = shops;
+    if (isFeatureEnabled(campaign, 'quests')) {
+        const quests = (player.quests ?? [])
+            .filter((q) => q.status === 'active')
+            .map((q) => ({ id: q.id, title: q.title, open: q.objectives.filter((o) => !o.done).map((o) => o.text) }));
+        if (quests.length) snap.activeQuests = quests;
+    }
+    if (isFeatureEnabled(campaign, 'conditions') && player.conditions?.length) {
+        snap.conditions = player.conditions.map((c) => c.name);
+    }
+    if (isFeatureEnabled(campaign, 'abilities') && player.abilities?.length) {
+        snap.abilities = player.abilities.map((a) => a.name);
+    }
+    if (isFeatureEnabled(campaign, 'npcMemory')) {
+        const party = listCompanions(campaign).map((c) => c.name);
+        if (party.length) snap.party = party;
+    }
+    if (isFeatureEnabled(campaign, 'combat')) {
+        const enc = campaign?.world?.encounter;
+        if (enc) snap.encounter = enc.combatants.filter((c) => c.side !== 'player').map((c) => `${c.name} ${c.hp}/${c.maxHp}`);
+    }
+    if (isFeatureEnabled(campaign, 'shops')) {
+        const shops = getShopsAt(campaign?.world?.shops, nodeId).map((s) => s.name);
+        if (shops.length) snap.shopsHere = shops;
+    }
     return snap;
 }
 

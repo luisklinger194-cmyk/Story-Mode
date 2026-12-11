@@ -6,6 +6,7 @@ import { learnAbility, useAbility, validateAbilities } from '../../engine/abilit
 import { addCondition, removeCondition, resolvePlayerCheck, validateConditions } from '../../engine/conditions.js';
 import { addGroupCompanions, joinParty, leaveParty, listCompanions } from '../../engine/party.js';
 import { getProgressionStrategy } from '../../engine/progression/index.js';
+import { isFeatureEnabled } from '../../state/features.js';
 import { button, card, h, input, select, stageSummary } from '../dom.js';
 import { diceCard } from './character-combat.js';
 
@@ -17,10 +18,15 @@ import { diceCard } from './character-combat.js';
  * @param {(opts: Record<string, any>) => void} deps.onToast
  * @param {(roll: Record<string, any>) => void} deps.onStageRoll
  * @param {(kind: 'short' | 'long') => Promise<string | null>} [deps.onRest]
- * @param {Array<{ name: string }>} [deps.groupMembers] Characters of the active group chat.
+ * @param {Array<{ name: string }>} [deps.groupMembers]
  */
 export function renderCharacterExtras(container, deps) {
-    container.append(conditionsCard(deps), abilitiesCard(deps), restCard(deps), partyCard(deps), diceCard(deps));
+    const c = deps.campaign;
+    if (isFeatureEnabled(c, 'conditions')) container.append(conditionsCard(deps));
+    if (isFeatureEnabled(c, 'abilities')) container.append(abilitiesCard(deps));
+    if (isFeatureEnabled(c, 'conditions')) container.append(restCard(deps));
+    if (isFeatureEnabled(c, 'npcMemory')) container.append(partyCard(deps));
+    if (isFeatureEnabled(c, 'diceRoller')) container.append(diceCard(deps));
 }
 
 function update(deps, fn) {

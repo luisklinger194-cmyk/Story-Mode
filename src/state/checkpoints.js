@@ -282,6 +282,17 @@ export function rewindToCheckpoint(campaign, checkpointId) {
     next.memory.cachedTier1 = buildTier1Prompt(next);
     next.memory.activeCheckpointId = target.checkpointId;
 
+    // Synchronize standalone chat transcript to the checkpoint's message index
+    if (next.chat && Array.isArray(next.chat.messages)) {
+        if (typeof target.messageIndex === 'number' && target.messageIndex >= -1) {
+            const keepCount = Math.max(0, Math.floor(target.messageIndex) + 1);
+            if (next.chat.messages.length > keepCount) {
+                next.chat.messages = next.chat.messages.slice(0, keepCount);
+            }
+        }
+        next.chat.undoEntries = [];
+    }
+
     return { ok: true, updatedCampaign: next, checkpoint: target };
 }
 
@@ -302,8 +313,8 @@ export function forkCampaignFromCheckpoint(campaign, checkpointId, options = {})
     forked.title =
         String(options.newTitle ?? `${campaign.title} (${branchName})`).trim().slice(0, 120);
     forked.memory.branchName = branchName;
-    if (!forked.meta || typeof forked.meta !== 'object') forked.meta = {};
-    forked.meta.boundChatId = null;
+    forked.updatedAt = new Date().toISOString();
+    delete forked.meta;
 
     // Keep ancestor chain up to the forked checkpoint cleanly
     const byId = new Map((campaign.checkpoints ?? []).map((c) => [c.checkpointId, c]));

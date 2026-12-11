@@ -4,10 +4,11 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <link rel="icon" href="data:," />
-    <title>st-adventure-mode — Mobile Harness (390x844 · Phase 2)</title>
+    <title>st-adventure-mode — Standalone SillyTavern Simulator (Mobile & Desktop)</title>
     <link rel="stylesheet" href="../style.css" />
     <style>
         :root {
+            --topBarBlockSize: 46px;
             --SmartThemeBodyColor: #e8ecf4;
             --SmartThemeBlurTintColor: rgba(17, 20, 29, 0.94);
             --SmartThemeChatTintColor: rgba(24, 28, 40, 0.96);
@@ -23,7 +24,7 @@
             width: 100%;
             max-width: 100vw;
             height: 100dvh;
-            overflow-x: hidden;
+            overflow: hidden;
             background: #10131c;
             color: var(--SmartThemeBodyColor);
             font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -31,588 +32,282 @@
             line-height: 1.5;
         }
 
-        .harness-shell {
-            display: flex;
-            flex-direction: column;
-            height: 100dvh;
-            width: 100%;
-            max-width: 100vw;
-            overflow: hidden;
-        }
-
-        #chat {
-            flex: 1 1 auto;
-            overflow-y: auto;
-            overflow-x: hidden;
-            padding: 12px;
-            display: flex;
-            flex-direction: column;
-            gap: 12px;
-        }
-
-        .harness-dev-bar {
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px dashed rgba(255, 255, 255, 0.16);
-            border-radius: 10px;
-            padding: 8px;
-            display: flex;
-            flex-direction: column;
-            gap: 6px;
-        }
-
-        .harness-dev-row {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-        }
-
-        .mes {
-            background: rgba(255, 255, 255, 0.05);
-            border: 1px solid var(--SmartThemeBorderColor);
-            border-radius: 12px;
-            padding: 10px 12px;
-            max-width: 100%;
-            overflow-wrap: anywhere;
-        }
-
-        .mes[is_user="true"] {
-            background: rgba(110, 168, 254, 0.12);
-            border-color: rgba(110, 168, 254, 0.28);
-        }
-
-        .mes-author {
-            font-size: 12px;
-            font-weight: 700;
-            color: var(--SmartThemeQuoteColor);
-            margin-bottom: 4px;
-        }
-
-        #send_form {
-            box-sizing: border-box;
+        /* Simulated SillyTavern Top Navigation Bar */
+        #top-settings-holder {
             position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: var(--topBarBlockSize);
+            z-index: 2001;
+            display: flex;
+            align-items: center;
+            justify-content: space-around;
+            background: #141824;
+            border-bottom: 1px solid var(--SmartThemeBorderColor);
+            padding: 0 6px;
+        }
+
+        #top-settings-holder .drawer {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        #top-settings-holder .drawer-icon {
+            min-width: 44px;
+            min-height: 44px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            cursor: pointer;
+            font-size: 16px;
+            color: #aeb7ca;
+            border-radius: 8px;
+        }
+
+        #top-settings-holder .drawer-icon.openIcon {
+            color: var(--SmartThemeQuoteColor);
+            background: rgba(224, 164, 88, 0.14);
+        }
+
+        #top-settings-holder .fa-compass::before { content: "🧭"; }
+        #top-settings-holder .fa-sliders::before { content: "🎚"; }
+        #top-settings-holder .fa-plug::before { content: "🔌"; }
+        #top-settings-holder .fa-cubes::before { content: "🧩"; }
+        #top-settings-holder .fa-address-card::before { content: "👤"; }
+        .fa-circle-chevron-down::before { content: "▾"; }
+        .fa-circle-chevron-up::before { content: "▴"; }
+
+        /* Simulated SillyTavern Extensions Slide-Down Drawer (above #stam-workspace) */
+        #extensions-drawer-content {
+            position: fixed;
+            top: var(--topBarBlockSize);
+            left: 0;
+            right: 0;
+            max-height: calc(100dvh - var(--topBarBlockSize));
+            overflow-y: auto;
+            z-index: 2010;
+            background: #161a26;
+            border-bottom: 1px solid var(--SmartThemeBorderColor);
+            padding: 12px;
+            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+            display: none;
+        }
+
+        #extensions-drawer-content.openDrawer {
+            display: block;
+        }
+
+        /* Simulated Regular SillyTavern Chat (#sheld) */
+        #sheld {
+            position: fixed;
+            top: var(--topBarBlockSize);
             left: 0;
             right: 0;
             bottom: 0;
-            z-index: 9150;
-            height: 56px;
+            z-index: 30;
             display: flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 8px;
-            background: #171b27;
-            border-top: 1px solid var(--SmartThemeBorderColor);
+            flex-direction: column;
+            padding: 16px;
+            gap: 12px;
+            overflow-y: auto;
         }
 
-        #send_textarea {
-            box-sizing: border-box;
-            flex: 1 1 auto;
-            height: 44px;
-            min-height: 44px;
-            resize: none;
-            border-radius: 10px;
+        .st-normal-banner {
+            max-width: 720px;
+            margin: 24px auto;
+            padding: 16px;
+            border-radius: 12px;
             border: 1px solid var(--SmartThemeBorderColor);
-            background: rgba(0, 0, 0, 0.35);
-            color: var(--SmartThemeBodyColor);
-            padding: 10px;
-            font: inherit;
+            background: rgba(255, 255, 255, 0.04);
         }
 
-        #send_but {
-            min-width: 60px;
-            min-height: 44px;
+        .inline-drawer {
+            border: 1px solid var(--SmartThemeBorderColor);
             border-radius: 10px;
-            border: none;
-            background: var(--SmartThemeQuoteColor);
-            color: #14171f;
-            font-weight: 700;
-            cursor: pointer;
+            background: rgba(255, 255, 255, 0.03);
+            padding: 4px 8px;
         }
     </style>
 </head>
 <body>
-    <main class="harness-shell">
-        <section id="chat" aria-label="Simulated SillyTavern Chat">
-            <div class="harness-dev-bar" aria-label="Harness Simulation Controls">
-                <div style="font-size:12px;font-weight:700;color:var(--SmartThemeEmColor);">
-                    Mobile Harness Controls (390×844 · Phase 2)
-                </div>
-                <div class="harness-dev-row">
-                    <button id="btn-chat-a" type="button" class="stam-btn stam-btn-active">A: Power</button>
-                    <button id="btn-chat-b" type="button" class="stam-btn">B: Stat/Skill</button>
-                    <button id="btn-chat-c" type="button" class="stam-btn">C: Unbound</button>
-                </div>
-                <div class="harness-dev-row">
-                    <button id="btn-sim-turn" type="button" class="stam-btn stam-btn-primary">Sim Turn</button>
-                    <button id="btn-world-wiz" type="button" class="stam-btn">World Wiz</button>
-                    <button id="btn-persona-wiz" type="button" class="stam-btn">Persona Wiz</button>
-                    <button id="btn-sim-fail" type="button" class="stam-btn stam-btn-danger">Fail Sidecar</button>
-                </div>
-                <div id="extensions_settings2"></div>
+    <!-- Simulated SillyTavern Top Navigation Bar -->
+    <div id="top-settings-holder">
+        <div id="ai-config-button" class="drawer">
+            <div class="drawer-toggle">
+                <div class="drawer-icon fa-solid fa-sliders fa-fw closedIcon" title="AI Response Configuration"></div>
             </div>
-            <div id="harness-messages"></div>
-        </section>
+        </div>
+        <div id="sys-settings-button" class="drawer">
+            <div class="drawer-toggle">
+                <div class="drawer-icon fa-solid fa-plug fa-fw closedIcon" title="API Connections"></div>
+            </div>
+        </div>
+        <div id="extensions-settings-button" class="drawer">
+            <div id="ext-toggle" class="drawer-toggle">
+                <div id="ext-icon" class="drawer-icon fa-solid fa-cubes fa-fw closedIcon" title="Extensions"></div>
+            </div>
+            <div id="extensions-drawer-content" class="drawer-content closedDrawer">
+                <div style="max-width:780px;margin:0 auto;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                        <strong>SillyTavern Extensions Menu</strong>
+                        <button id="close-ext-btn" type="button" class="stam-btn stam-btn-ghost">✕ Close</button>
+                    </div>
+                    <div id="extensions_settings2"></div>
+                </div>
+            </div>
+        </div>
+        <!-- Story / Adventure Mode top-bar tab is injected right before #rightNavHolder -->
+        <div id="rightNavHolder" class="drawer">
+            <div class="drawer-toggle">
+                <div class="drawer-icon fa-solid fa-address-card fa-fw closedIcon" title="Character Management"></div>
+            </div>
+        </div>
+    </div>
 
-        <form id="send_form">
-            <textarea id="send_textarea" placeholder="Type an action or tap a choice chip..."></textarea>
-            <button id="send_but" type="submit">Send</button>
-        </form>
+    <!-- Simulated Regular SillyTavern Chat -->
+    <main id="sheld" aria-label="Regular SillyTavern Chat">
+        <div class="st-normal-banner">
+            <h2 style="margin:0 0 8px;">Regular SillyTavern Chat</h2>
+            <p class="stam-muted" style="margin:0 0 12px;">
+                Story / Adventure Mode stays completely out of regular SillyTavern character chats (zero HUD clutter, zero prompt interception).
+            </p>
+            <p style="margin:0;">
+                Tap the <strong>🧭 compass icon</strong> in the top navigation bar to enter standalone <strong>Story / Adventure Mode</strong>,
+                or tap the <strong>🧩 Extensions icon</strong> to configure all extension settings before starting.
+            </p>
+        </div>
     </main>
 
     <script type="module">
         import { initAdventureMode } from '../index.js';
         import { createPresetPowerSystem } from '../src/prompt/generators.js';
-        import { createMockSTAdapter, ST_EVENTS } from '../src/st-bridge.js';
+        import { createMockSTAdapter } from '../src/st-bridge.js';
 
-        let shouldFailNextSidecar = false;
+        // Wire simulated Extensions top-bar drawer
+        const extDrawer = document.getElementById('extensions-drawer-content');
+        const extIcon = document.getElementById('ext-icon');
+        const toggleExtDrawer = (force) => {
+            const next = typeof force === 'boolean' ? force : !extDrawer.classList.contains('openDrawer');
+            extDrawer.classList.toggle('openDrawer', next);
+            extDrawer.classList.toggle('closedDrawer', !next);
+            extIcon.classList.toggle('openIcon', next);
+            extIcon.classList.toggle('closedIcon', !next);
+        };
+        document.getElementById('ext-toggle').addEventListener('click', () => toggleExtDrawer());
+        document.getElementById('close-ext-btn').addEventListener('click', () => toggleExtDrawer(false));
 
+        let turnSeq = 0;
         const mockBridge = createMockSTAdapter({
-            initialChatId: 'chat_a',
-            chats: {
-                chat_a: {
-                    metadata: {},
-                    messages: [
-                        {
-                            is_user: false,
-                            role: 'assistant',
-                            name: 'Game Master',
-                            mes: 'Rain slicks the cobbles of Oakhaven Gate. Inquisitor Krell narrows his eyes at your modest Tier 1 Spark aura, unaware of the Tier 3 Adept resonance coiled beneath.',
-                        },
-                    ],
-                },
-                chat_b: {
-                    metadata: {},
-                    messages: [
-                        {
-                            is_user: false,
-                            role: 'assistant',
-                            name: 'Storyteller',
-                            mes: 'The lantern-lit canal forks beneath the Glass Spire.\n<choices>\n- Bribe the ferryman\n- Slip along the aqueduct ledge\n- Ask the archivist for passage\n</choices>',
-                        },
-                    ],
-                },
-                chat_c: {
-                    metadata: {},
-                    messages: [
-                        {
-                            is_user: false,
-                            role: 'assistant',
-                            name: 'Regular Chat',
-                            mes: 'Unbound chat — zero Adventure Mode HUD chrome should render.',
-                        },
-                    ],
-                },
-            },
-            generateRaw: async (req) => {
-                if (shouldFailNextSidecar) {
-                    shouldFailNextSidecar = false;
-                    throw new Error('Simulated sidecar timeout');
+            cacheControlMode: 'anthropic',
+            async streamChatCompletion(req) {
+                turnSeq += 1;
+                const fullReply =
+                    turnSeq === 1
+                        ? 'Rain hammers the lantern-lit archway of Oakhaven Market Gate. Inquisitor Krell eyes the crowd while a hooded broker signals you toward the dry awning.\n<choices>\n- Approach the hooded broker quietly\n- Present your travel papers to Krell\n- Slip down the side alley toward the canal\n</choices>'
+                        : `Turn ${turnSeq}: Your bold move shifts the tension across the courtyard. A brass token changes hands as distant watch bells echo through the fog.\n<choices>\n- Press for details on the northern siege\n- Inspect the brass token closely\n- Slip away before the patrol returns\n</choices>`;
+                const chunks = fullReply.split(' ');
+                let acc = '';
+                for (const word of chunks) {
+                    if (req.signal?.aborted) break;
+                    acc = acc ? `${acc} ${word}` : word;
+                    req.onToken?.(acc);
+                    await new Promise((r) => setTimeout(r, 8));
                 }
-                const sys = String(req.systemPrompt || '');
-                if (sys.includes('chronicle compactor')) {
+                return acc;
+            },
+            async generateRaw(req) {
+                const sys = String(req.systemPrompt ?? '');
+                if (sys.includes('world designer')) {
                     return JSON.stringify({
-                        chronicleSummary:
-                            'Kael navigated Oakhaven Gate under Inquisitor Krell’s gaze while concealing his true Aether tier.',
+                        title: 'Stormglass Archipelago',
+                        genre: 'Skyship Fantasy',
+                        tone: 'High-Stakes Intrigue',
+                        summary: 'Floating basalt atolls tethered by storm-forged chains contend over dwindling gale-crystals.',
                     });
                 }
                 if (sys.includes('Power System')) {
+                    return JSON.stringify(createPresetPowerSystem());
+                }
+                if (sys.includes('rival polities')) {
                     return JSON.stringify({
-                        id: 'ps_obsidian',
-                        name: 'Obsidian Echo',
-                        source: 'Fractured monolith harmonics',
-                        acquisition: 'Touching an awakened shard',
-                        tiers: [
-                            { rank: 1, label: 'Whisper', powerRange: [10, 60], description: 'Sound bending' },
-                            { rank: 2, label: 'Chime', powerRange: [61, 250], description: 'Kinetic shockwaves' },
-                            { rank: 3, label: 'Resonant', powerRange: [251, 900], description: 'Shatter domains' },
+                        polities: [
+                            {
+                                id: 'pol_01',
+                                name: 'Iron Crown Regency',
+                                type: 'empire',
+                                politicalSystem: 'Martial Regency',
+                                stability: 64,
+                                resources: 78,
+                                laws: [{ id: 'law_01', category: 'magic', tag: 'unlicensed_aether', title: 'Unlicensed Channeling Ban', severity: 'imprisonment', summary: 'Channeling without a seal brings arrest.' }],
+                            },
+                            {
+                                id: 'pol_02',
+                                name: 'Glass Spire Syndicate',
+                                type: 'guild',
+                                politicalSystem: 'Merchant Council',
+                                stability: 72,
+                                resources: 84,
+                                laws: [],
+                            },
                         ],
-                        drawbacks: 'Echoes fracture nearby glass and strain hearing',
-                        legalityTags: ['unlicensed_echo'],
+                        conflicts: [
+                            { id: 'conf_01', title: 'Siege of Oakhaven', type: 'border_war', aggressorPolityId: 'pol_01', defenderPolityId: 'pol_02', segments: 6, filled: 2 },
+                        ],
                     });
                 }
-                if (sys.includes('player persona')) {
+                if (sys.includes('starting NPCs')) {
                     return JSON.stringify({
-                        name: 'Nyx Harlan',
-                        archetype: 'Veiled Conduit',
-                        originPolityId: 'pol_01',
-                        personaSummary: 'An exiled academy scholar masking Tier 3 resonance behind a courier badge.',
-                        progressionConfig: { trueTier: 3, perceivedTier: 1, affinities: ['Aether', 'Shadow'] },
-                        startingItems: [{ name: 'Chalk Cipher Kit', category: 'misc', quantity: 1 }],
+                        npcs: [
+                            { npcId: 'npc_krell', name: 'Inquisitor Krell', role: 'Border Magistrate', factionId: 'pol_01', knownFacts: ['Inspects travelers at Oakhaven Gate.'], secretsHeld: ['Skims gate tariffs.'] },
+                            { npcId: 'npc_mira', name: 'Mira Voss', role: 'Smuggler Broker', factionId: 'pol_02', knownFacts: ['Knows hidden canal routes.'], secretsHeld: ['Works for the Syndicate council.'] },
+                        ],
+                        startingHook: 'Lanterns sway over the rain-slicked gatehouse as wardens inspect every wagon.',
                     });
                 }
-                if (sys.includes('world designer')) {
+                if (sys.includes('state-delta extractor')) {
                     return JSON.stringify({
-                        title: 'Chronicle of the Salt Throne',
-                        genre: 'Arcane Fantasy',
-                        tone: 'High Intrigue',
-                        summary: 'Floating salt citadels drift over a tempest sea ruled by rival navigators.',
+                        resourceDeltas: { currency: 12, energy: -1 },
+                        timeElapsedHours: 1,
+                        summary: 'Exchanged information for 12g.',
                     });
+                }
+                if (sys.includes('chronicle compactor')) {
+                    return JSON.stringify({ chronicleSummary: 'Navigated the gate inspection and struck a deal with local contacts.' });
                 }
                 return JSON.stringify({
-                    resourceDeltas: { hp: -3, currency: -10 },
-                    progressionOps: { breakthroughDelta: 20, skillTicks: [{ skillId: 'stealth', xp: 40 }] },
-                    npcDeltas: [
-                        {
-                            npcId: 'npc_runner',
-                            name: 'Lantern Runner',
-                            role: 'Smuggler Contact',
-                            addedFact: 'Noticed Kael bribed the gate warden cleanly.',
-                            summary: 'Passed a coded token in the alley.',
-                        },
-                    ],
-                    timeElapsedHours: 2,
-                    summary: 'Slipped past the gate (-10g, -3 HP) and met the Lantern Runner.',
+                    name: 'Seren Vale',
+                    archetype: 'Shadow Cartographer',
+                    personaSummary: 'A sharp-eyed courier concealing deeper arcane resonance.',
+                    progression: { trueTier: 2, perceivedTier: 1, powerRating: 65, breakthroughProgress: 20 },
+                    startingItems: [{ name: 'Chalk Compass', category: 'key', slots: 1, weight: 0.5 }],
                 });
-            },
-            generateImage: async ({ mode }) => {
-                const bg = mode === 'portrait' ? '%232c354c' : '%231b2638';
-                const accent = mode === 'portrait' ? '%23e0a458' : '%234ec98b';
-                const label = mode === 'portrait' ? 'NPC+Portrait' : 'Regional+Map+Backdrop';
-                return `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180"><rect width="320" height="180" fill="${bg}"/><circle cx="160" cy="78" r="36" fill="${accent}" opacity="0.35"/><text x="160" y="148" fill="%23e8ecf4" font-family="sans-serif" font-size="14" text-anchor="middle">${label}</text></svg>`;
             },
         });
 
         const app = initAdventureMode({ bridge: mockBridge });
-
-        // Chat A: Mode 1 Power Scaling + Rich Phase 3 Map, Diplomacy & Siege Conflict Clock (5/6)
+        // Seed one active demo campaign so the Lobby has something immediately visible too
         await app.store.createCampaign(
             {
-                campaignId: 'camp_iron_crown',
                 title: 'Ashes of the Iron Crown',
-                playMode: 'ttrpg',
+                status: 'active',
                 progressionMode: 'power_scaling',
-                playerName: 'Kael',
-                archetype: 'Veiled Adept',
+                playMode: 'ttrpg',
                 powerSystem: createPresetPowerSystem(),
-                progressionConfig: {
-                    trueTier: 3,
-                    perceivedTier: 1,
-                    powerIndex: 310,
-                    breakthroughProgress: 65,
-                    affinities: ['Aether', 'Shadow'],
-                },
-                startingItems: [
+                openingHook: 'Lanterns sway above the rain-slicked gatehouse of Oakhaven as Crown wardens inspect every incoming wagon.',
+                initialMessages: [
                     {
-                        id: 'item_dagger',
-                        name: 'Ashen Sigil Dagger',
-                        category: 'weapon',
-                        equippedSlot: 'main_hand',
-                        quantity: 1,
-                        slots: 1,
-                        weight: 0.6,
-                        rarity: 'rare',
-                        mechanics: '+2 Resonance Checks',
-                        legalityTags: ['concealed_weapon'],
-                    },
-                    {
-                        id: 'item_lens',
-                        name: 'Unmarked Aether Lens',
-                        category: 'misc',
-                        equippedSlot: null,
-                        quantity: 1,
-                        slots: 1,
-                        weight: 0.3,
-                        rarity: 'uncommon',
-                        mechanics: 'Detects ley-lines',
-                        legalityTags: ['unlicensed_aether'],
+                        role: 'assistant',
+                        name: 'Game Master',
+                        content: 'Rain slicks the cobbles of Oakhaven Market Gate. Inquisitor Krell narrows his eyes at your modest Tier 1 Spark aura, unaware of the coiled power beneath.',
                     },
                 ],
-                world: {
-                    seed: {
-                        genre: 'Dark Fantasy',
-                        tone: 'Gritty Political',
-                        summary: 'The Iron Crown besieges border freeholds over unlicensed Aether channeling.',
-                    },
-                    powerSystem: createPresetPowerSystem(),
-                    polities: [
-                        {
-                            id: 'pol_01',
-                            name: 'Iron Crown',
-                            type: 'empire',
-                            politicalSystem: 'Martial Regency',
-                            stability: 68,
-                            resources: 82,
-                            capitalNodeId: 'node_01',
-                            laws: [
-                                {
-                                    id: 'law_01',
-                                    category: 'contraband',
-                                    tag: 'concealed_weapon',
-                                    title: 'Gate Weapons Ban',
-                                    severity: 'confiscation',
-                                    summary: 'Concealed blades inside the inner ward are seized.',
-                                },
-                            ],
-                        },
-                        {
-                            id: 'pol_02',
-                            name: 'Oakhaven Freehold',
-                            type: 'city_state',
-                            politicalSystem: 'Merchant Council',
-                            stability: 54,
-                            resources: 61,
-                            capitalNodeId: 'node_02',
-                            laws: [],
-                        },
-                    ],
-                    diplomacy: {
-                        'pol_01::pol_02': { relation: 'open_war', score: -78 },
-                    },
-                    conflicts: [
-                        {
-                            id: 'conf_siege',
-                            title: 'Siege of Oakhaven',
-                            type: 'border_war',
-                            aggressorId: 'pol_01',
-                            defenderId: 'pol_02',
-                            targetNodeId: 'node_02',
-                            segments: 6,
-                            filled: 5,
-                            tickIntervalDays: 7,
-                            onCompleteEffects: [
-                                { type: 'flip_node_owner', nodeId: 'node_02', newPolityId: 'pol_01' },
-                                {
-                                    type: 'impose_law',
-                                    polityId: 'pol_01',
-                                    law: {
-                                        id: 'law_aether',
-                                        category: 'magic',
-                                        tag: 'unlicensed_aether',
-                                        title: 'Martial Aether Ban',
-                                        severity: 'imprisonment',
-                                        summary: 'Unlicensed Aether focuses mean immediate arrest.',
-                                    },
-                                },
-                                { type: 'close_edge', edgeId: 'edge_02' },
-                                {
-                                    type: 'chronicle_entry',
-                                    text: 'Oakhaven fell to the Iron Crown; martial law declared.',
-                                },
-                            ],
-                        },
-                    ],
-                    map: {
-                        currentNodeId: 'node_01',
-                        backdropUrl: null,
-                        nodes: [
-                            {
-                                id: 'node_01',
-                                name: 'Oakhaven Gate',
-                                region: 'Northmarch',
-                                x: 18,
-                                y: 38,
-                                parentNodeId: null,
-                                ownerPolityId: 'pol_01',
-                                discovery: 'discovered',
-                                status: 'normal',
-                                localPoiIds: [],
-                                presentNpcIds: ['npc_krell'],
-                            },
-                            {
-                                id: 'node_02',
-                                name: 'Oakhaven Market',
-                                region: 'Heartlands',
-                                x: 52,
-                                y: 55,
-                                parentNodeId: null,
-                                ownerPolityId: 'pol_02',
-                                discovery: 'discovered',
-                                status: 'besieged',
-                                localPoiIds: [],
-                                presentNpcIds: ['npc_mira'],
-                            },
-                            {
-                                id: 'node_03',
-                                name: 'Eastbridge Keep',
-                                region: 'Riverlands',
-                                x: 84,
-                                y: 36,
-                                parentNodeId: null,
-                                ownerPolityId: 'pol_02',
-                                discovery: 'rumored',
-                                status: 'normal',
-                                localPoiIds: [],
-                                presentNpcIds: [],
-                            },
-                            {
-                                id: 'node_04',
-                                name: 'Sunken Vault',
-                                region: 'Outer Marsh',
-                                x: 76,
-                                y: 82,
-                                parentNodeId: null,
-                                ownerPolityId: null,
-                                discovery: 'unexplored',
-                                status: 'ruined',
-                                localPoiIds: [],
-                                presentNpcIds: [],
-                            },
-                        ],
-                        edges: [
-                            {
-                                id: 'edge_01',
-                                from: 'node_01',
-                                to: 'node_02',
-                                travelHours: 6,
-                                terrain: 'highway',
-                                danger: 3,
-                                closed: false,
-                                borderCrossing: true,
-                            },
-                            {
-                                id: 'edge_02',
-                                from: 'node_02',
-                                to: 'node_03',
-                                travelHours: 8,
-                                terrain: 'bridge',
-                                danger: 2,
-                                closed: false,
-                                borderCrossing: false,
-                            },
-                            {
-                                id: 'edge_03',
-                                from: 'node_03',
-                                to: 'node_04',
-                                travelHours: 10,
-                                terrain: 'marsh',
-                                danger: 4,
-                                closed: false,
-                                borderCrossing: false,
-                            },
-                        ],
-                    },
-                },
-                npcs: {
-                    npc_krell: {
-                        npcId: 'npc_krell',
-                        name: 'Inquisitor Krell',
-                        role: 'Border Magistrate',
-                        factionId: 'pol_01',
-                        currentNodeId: 'node_01',
-                        status: 'alive',
-                        relationship: { trust: -15, fear: 10, affinity: -20, debts: [] },
-                        knownFacts: ['Believes Kael is a low-tier Tier 1 Spark merchant.'],
-                        secretsHeld: ['Skimming gate tariffs to pay off rebel smugglers.'],
-                        episodicHistory: [{ day: 1, summary: 'Inspected Kael’s transit pass at Northgate.' }],
-                    },
-                    npc_mira: {
-                        npcId: 'npc_mira',
-                        name: 'Archivist Mira',
-                        role: 'Ley Scholar',
-                        factionId: 'pol_02',
-                        currentNodeId: 'node_02',
-                        status: 'alive',
-                        relationship: { trust: 25, fear: 0, affinity: 30, debts: ['Owes Kael a map'] },
-                        knownFacts: ['Knows Kael seeks the sunken ley vault.'],
-                        secretsHeld: ['Hides an unlicensed Tier 3 core under the archive floor.'],
-                        episodicHistory: [],
-                    },
-                },
             },
-            { bindToCurrentChat: true },
+            { activate: true },
         );
 
-        // Chat B: Mode 2 Stat & Skill System (CYOA + TTRPG toggleable)
-        await mockBridge.switchChat('chat_b');
-        await app.store.createCampaign(
-            {
-                campaignId: 'camp_glass_spire',
-                title: 'Canals of the Glass Spire',
-                playMode: 'ttrpg',
-                progressionMode: 'stat_skill',
-                playerName: 'Lyra',
-                archetype: 'Canal Infiltrator',
-                progressionConfig: {
-                    mainLevel: 2,
-                    mainXp: 110,
-                    unspentAttributePoints: 1,
-                    attributes: { STR: 10, DEX: 16, CON: 12, INT: 14, WIS: 12, CHA: 14 },
-                },
-            },
-            { bindToCurrentChat: true },
-        );
-
-        await mockBridge.switchChat('chat_a');
-        const messagesHost = document.getElementById('harness-messages');
-
-        function renderChatDom() {
-            messagesHost.replaceChildren();
-            mockBridge.getChatMessages().forEach((m, idx) => {
-                const el = document.createElement('article');
-                el.className = 'mes';
-                el.setAttribute('mesid', String(idx));
-                el.setAttribute('is_user', String(Boolean(m.is_user)));
-                const author = document.createElement('div');
-                author.className = 'mes-author';
-                author.textContent = m.name || (m.is_user ? 'Player' : 'GM');
-                const body = document.createElement('div');
-                body.textContent = m.mes;
-                el.append(author, body);
-                messagesHost.append(el);
-            });
-            app.syncUi();
-        }
-
-        async function simulateTurn(userActionText) {
-            const msgs = mockBridge.getChatMessages();
-            if (userActionText) msgs.push({ is_user: true, role: 'user', name: 'Player', mes: userActionText });
-            const payload = {
-                dryRun: false,
-                chat: msgs.map((m) => ({ role: m.is_user ? 'user' : 'assistant', content: m.mes })),
-            };
-            await mockBridge.emit(ST_EVENTS.CHAT_COMPLETION_PROMPT_READY, payload);
-            msgs.push({
-                is_user: false,
-                role: 'assistant',
-                name: 'Game Master',
-                mes: 'A hooded Lantern Runner brushes past you in the rain, pressing a stamped token into your palm.',
-            });
-            renderChatDom();
-            await mockBridge.emit(ST_EVENTS.MESSAGE_RECEIVED, msgs.length - 1);
-            const chatEl = document.getElementById('chat');
-            if (chatEl) chatEl.scrollTop = chatEl.scrollHeight;
-        }
-
-        function setActiveChatBtn(activeId) {
-            for (const id of ['btn-chat-a', 'btn-chat-b', 'btn-chat-c']) {
-                document.getElementById(id)?.classList.toggle('stam-btn-active', id === activeId);
-            }
-        }
-
-        document.getElementById('btn-chat-a')?.addEventListener('click', async () => {
-            await mockBridge.switchChat('chat_a');
-            setActiveChatBtn('btn-chat-a');
-            renderChatDom();
-        });
-        document.getElementById('btn-chat-b')?.addEventListener('click', async () => {
-            await mockBridge.switchChat('chat_b');
-            setActiveChatBtn('btn-chat-b');
-            renderChatDom();
-        });
-        document.getElementById('btn-chat-c')?.addEventListener('click', async () => {
-            await mockBridge.switchChat('chat_c');
-            setActiveChatBtn('btn-chat-c');
-            renderChatDom();
-        });
-        document.getElementById('btn-sim-turn')?.addEventListener('click', () => {
-            void simulateTurn('I follow the Lantern Runner into the fog.');
-        });
-        document.getElementById('btn-world-wiz')?.addEventListener('click', () => app.openWorldWizard());
-        document.getElementById('btn-persona-wiz')?.addEventListener('click', () => app.openPersonaWizard());
-        document.getElementById('btn-sim-fail')?.addEventListener('click', () => {
-            shouldFailNextSidecar = true;
-            void simulateTurn('I test the locked ward seal.');
-        });
-        document.getElementById('send_form')?.addEventListener('submit', (e) => {
-            e.preventDefault();
-            const ta = document.getElementById('send_textarea');
-            if (!ta.value.trim()) return;
-            const txt = ta.value.trim();
-            ta.value = '';
-            void simulateTurn(txt);
-        });
-
-        window.__STAM_HARNESS__ = { app, mockBridge, simulateTurn, renderChatDom };
-        renderChatDom();
+        window.__stamApp = app;
     </script>
 </body>
 </html>

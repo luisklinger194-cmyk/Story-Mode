@@ -9,6 +9,7 @@ import { getEncumbrance } from '../engine/inventory.js';
 import { computeRelationshipBand } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { compareCodePoint } from '../state/constants.js';
+import { isFeatureEnabled } from '../state/features.js';
 import { buildFeatureTier3Lines } from './feature-tier3.js';
 import {
     canonicalSerialize,
@@ -34,16 +35,18 @@ export function buildTier0Prompt(campaign, progressionStrategy) {
     const strategy = progressionStrategy ?? getProgressionStrategy(campaign?.progressionMode);
     const seed = campaign?.world?.seed ?? {};
     const powerSystem = campaign?.world?.powerSystem ?? {};
-    const macroPolities = Array.isArray(campaign?.world?.polities)
-        ? [...campaign.world.polities]
-              .sort((a, b) => compareCodePoint(a.id, b.id))
-              .map((p) => ({
-                  id: p.id,
-                  name: p.name,
-                  politicalSystem: p.politicalSystem ?? '',
-                  type: p.type ?? 'kingdom',
-              }))
-        : [];
+    const geopoliticsOn = isFeatureEnabled(campaign, 'geopolitics');
+    const macroPolities =
+        geopoliticsOn && Array.isArray(campaign?.world?.polities)
+            ? [...campaign.world.polities]
+                  .sort((a, b) => compareCodePoint(a.id, b.id))
+                  .map((p) => ({
+                      id: p.id,
+                      name: p.name,
+                      politicalSystem: p.politicalSystem ?? '',
+                      type: p.type ?? 'kingdom',
+                  }))
+            : [];
 
     const staticPayload = {
         campaignTitle: campaign?.title ?? 'Untitled Adventure',
@@ -63,7 +66,12 @@ export function buildTier0Prompt(campaign, progressionStrategy) {
         },
     };
 
-    return [
+    const customInstructions =
+        typeof campaign?.customInstructions === 'string' && campaign.customInstructions.trim()
+            ? campaign.customInstructions.trim()
+            : '';
+
+    const parts = [
         '=== TIER 0: ADVENTURE ENGINE CORE (STATIC) ===',
         'Role: You are the Game Master narrating an interactive story campaign.',
         'Output Rules:',
@@ -71,11 +79,12 @@ export function buildTier0Prompt(campaign, progressionStrategy) {
         '- Never invent or override pre-rolled deterministic check results provided in the volatile turn block.',
         '- Never emit raw stat tables or JSON blocks inside narrative prose.',
         '- When the active turn mode is CYOA, append 3-4 concise player options inside <choices>...</choices> tags at the very end.',
-        '',
-        strategy.formatTier0Rules(),
-        '',
-        `StaticWorldSpec: ${canonicalSerialize(staticPayload)}`,
-    ].join('\n');
+    ];
+    if (customInstructions) {
+        parts.push('', `CustomGMInstructions: ${customInstructions}`);
+    }
+    parts.push('', strategy.formatTier0Rules(), '', `StaticWorldSpec: ${canonicalSerialize(staticPayload)}`);
+    return parts.join('\n');
 }
 
 /**
@@ -88,47 +97,52 @@ export function buildTier0Prompt(campaign, progressionStrategy) {
 export function buildTier1Prompt(campaign) {
     const { node } = getActiveJurisdiction(campaign);
     const currentNodeId = campaign?.world?.map?.currentNodeId ?? '';
+    const geopoliticsOn = isFeatureEnabled(campaign, 'geopolitics');
+    const conflictsOn = isFeatureEnabled(campaign, 'conflicts');
+    const npcMemoryOn = isFeatureEnabled(campaign, 'npcMemory');
 
-    const politiesSnapshot = Array.isArray(campaign?.world?.polities)
-        ? [...campaign.world.polities]
-              .sort((a, b) => compareCodePoint(a.id, b.id))
-              .map((p) => ({
-                  capitalNodeId: p.capitalNodeId ?? null,
-                  id: p.id,
-                  laws: Array.isArray(p.laws)
-                      ? [...p.laws]
-                            .sort((a, b) => compareCodePoint(a.id, b.id))
-                            .map((l) => ({
-                                category: l.category,
-                                id: l.id,
-                                severity: l.severity,
-                                tag: l.tag,
-                                title: l.title,
-                            }))
-                      : [],
-                  name: p.name,
-                  resources: p.resources ?? 50,
-                  stability: p.stability ?? 50,
-              }))
-        : [];
+    const politiesSnapshot =
+        geopoliticsOn && Array.isArray(campaign?.world?.polities)
+            ? [...campaign.world.polities]
+                  .sort((a, b) => compareCodePoint(a.id, b.id))
+                  .map((p) => ({
+                      capitalNodeId: p.capitalNodeId ?? null,
+                      id: p.id,
+                      laws: Array.isArray(p.laws)
+                          ? [...p.laws]
+                                .sort((a, b) => compareCodePoint(a.id, b.id))
+                                .map((l) => ({
+                                    category: l.category,
+                                    id: l.id,
+                                    severity: l.severity,
+                                    tag: l.tag,
+                                    title: l.title,
+                                }))
+                          : [],
+                      name: p.name,
+                      resources: p.resources ?? 50,
+                      stability: p.stability ?? 50,
+                  }))
+            : [];
 
-    const conflictsSnapshot = Array.isArray(campaign?.world?.conflicts)
-        ? [...campaign.world.conflicts]
-              .sort((a, b) => compareCodePoint(a.id, b.id))
-              .map((c) => ({
-                  aggressorPolityId: c.aggressorPolityId ?? null,
-                  completed: Boolean(c.completed),
-                  defenderPolityId: c.defenderPolityId ?? null,
-                  filled: c.filled ?? 0,
-                  id: c.id,
-                  segments: c.segments ?? 6,
-                  targetNodeId: c.targetNodeId ?? null,
-                  title: c.title ?? '',
-                  type: c.type ?? 'conflict',
-              }))
-        : [];
+    const conflictsSnapshot =
+        conflictsOn && Array.isArray(campaign?.world?.conflicts)
+            ? [...campaign.world.conflicts]
+                  .sort((a, b) => compareCodePoint(a.id, b.id))
+                  .map((c) => ({
+                      aggressorPolityId: c.aggressorPolityId ?? null,
+                      completed: Boolean(c.completed),
+                      defenderPolityId: c.defenderPolityId ?? null,
+                      filled: c.filled ?? 0,
+                      id: c.id,
+                      segments: c.segments ?? 6,
+                      targetNodeId: c.targetNodeId ?? null,
+                      title: c.title ?? '',
+                      type: c.type ?? 'conflict',
+                  }))
+            : [];
 
-    const npcMap = campaign?.npcs && typeof campaign.npcs === 'object' ? campaign.npcs : {};
+    const npcMap = npcMemoryOn && campaign?.npcs && typeof campaign.npcs === 'object' ? campaign.npcs : {};
     const presentNpcs = Object.values(npcMap)
         .filter((n) => n && (!currentNodeId || n.currentNodeId === currentNodeId))
         .sort((a, b) => compareCodePoint(a.npcId, b.npcId))
@@ -148,13 +162,13 @@ export function buildTier1Prompt(campaign) {
             ? {
                   id: node.id,
                   name: node.name,
-                  ownerPolityId: node.ownerPolityId ?? null,
+                  ownerPolityId: geopoliticsOn ? (node.ownerPolityId ?? null) : null,
                   region: node.region ?? '',
                   status: node.status ?? 'normal',
               }
             : { id: currentNodeId || 'unknown', name: 'Starting Area' },
         conflicts: conflictsSnapshot,
-        diplomacy: campaign?.world?.diplomacy ?? {},
+        diplomacy: geopoliticsOn ? (campaign?.world?.diplomacy ?? {}) : {},
         epoch: campaign?.memory?.epochCounter ?? 1,
         globalChronicle: Array.isArray(campaign?.memory?.globalChronicle)
             ? campaign.memory.globalChronicle
@@ -171,13 +185,18 @@ export function buildTier1Prompt(campaign) {
 
 /**
  * Builds the compact VOLATILE Tier 3 Depth-0 ephemeral block (injected right before latest turn,
- * never persisted into chat history). Carries live NPC standings (R1) and optional preserved ST lore.
+ * never persisted into chat history). Carries live NPC standings (R1) and optional preserved context.
  * @param {Record<string, any>} campaign
  * @param {{ pendingRoll?: Record<string, any> | null, extraNotes?: string[], preservedSystemContext?: string[] }} [turnContext]
  * @returns {string}
  */
 export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
     const strategy = getProgressionStrategy(campaign?.progressionMode);
+    const geopoliticsOn = isFeatureEnabled(campaign, 'geopolitics');
+    const inventoryOn = isFeatureEnabled(campaign, 'inventory');
+    const conflictsOn = isFeatureEnabled(campaign, 'conflicts');
+    const npcMemoryOn = isFeatureEnabled(campaign, 'npcMemory');
+
     const { node, polity, contraband, heatLevel } = evaluateJurisdictionStatus(campaign);
     const res = campaign?.player?.resources ?? { hp: 30, maxHp: 30, energy: 10, maxEnergy: 10, currency: 0 };
     const cal = campaign?.calendar ?? { day: 1, hour: 8, season: 'Autumn', era: 'Year 1' };
@@ -190,21 +209,27 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
         .filter((i) => !i.equippedSlot)
         .slice(0, 10)
         .map((i) => (i.quantity > 1 ? `${i.name} x${i.quantity}` : i.name));
-    const bounties = Object.entries(campaign?.player?.bounties ?? {})
-        .filter(([, amt]) => Number(amt) > 0)
-        .map(([polId, amt]) => `${polId}:${amt}`);
-    const urgentConflicts = (campaign?.world?.conflicts ?? [])
-        .filter((c) => c && !c.completed && c.segments > 0 && c.filled / c.segments >= 0.75)
-        .map((c) => `${c.title} (${c.filled}/${c.segments})`);
+    const bounties = geopoliticsOn
+        ? Object.entries(campaign?.player?.bounties ?? {})
+              .filter(([, amt]) => Number(amt) > 0)
+              .map(([polId, amt]) => `${polId}:${amt}`)
+        : [];
+    const urgentConflicts = conflictsOn
+        ? (campaign?.world?.conflicts ?? [])
+              .filter((c) => c && !c.completed && c.segments > 0 && c.filled / c.segments >= 0.75)
+              .map((c) => `${c.title} (${c.filled}/${c.segments})`)
+        : [];
 
-    const presentStandings = Object.values(campaign?.npcs ?? {})
-        .filter((n) => n && (!currentNodeId || n.currentNodeId === currentNodeId))
-        .sort((a, b) => compareCodePoint(a.npcId, b.npcId))
-        .slice(0, 8)
-        .map((n) => {
-            const r = n.relationship ?? { trust: 0, fear: 0, affinity: 0 };
-            return `${n.name}[${n.status ?? 'alive'}] trust:${r.trust ?? 0} fear:${r.fear ?? 0} aff:${r.affinity ?? 0}`;
-        });
+    const presentStandings = npcMemoryOn
+        ? Object.values(campaign?.npcs ?? {})
+              .filter((n) => n && (!currentNodeId || n.currentNodeId === currentNodeId))
+              .sort((a, b) => compareCodePoint(a.npcId, b.npcId))
+              .slice(0, 8)
+              .map((n) => {
+                  const r = n.relationship ?? { trust: 0, fear: 0, affinity: 0 };
+                  return `${n.name}[${n.status ?? 'alive'}] trust:${r.trust ?? 0} fear:${r.fear ?? 0} aff:${r.affinity ?? 0}`;
+              })
+        : [];
 
     const volatileDeltas = Array.isArray(campaign?.memory?.volatileDeltas)
         ? campaign.memory.volatileDeltas.slice(-12)
@@ -213,18 +238,24 @@ export function buildTier3EphemeralBlock(campaign, turnContext = {}) {
     const lines = [
         '=== TIER 3: LIVE TURN STATE (EPHEMERAL) ===',
         `mode: ${campaign?.playMode ?? 'ttrpg'}${campaign?.playMode === 'cyoa' ? ' (append 3-4 options in <choices>...</choices>)' : ' (structured TTRPG)'}`,
-        `location: ${node?.name ?? 'Unknown'}${polity ? ` (${polity.name})` : ''} | heat: ${heatLevel}`,
+        `location: ${node?.name ?? 'Unknown'}${geopoliticsOn && polity ? ` (${polity.name})` : ''}${geopoliticsOn ? ` | heat: ${heatLevel}` : ''}`,
         `calendar: Day ${cal.day}, ${String(cal.hour).padStart(2, '0')}:00 (${cal.season}, ${cal.era})`,
         `resources: HP ${res.hp}/${res.maxHp} | Energy ${res.energy}/${res.maxEnergy} | Currency ${res.currency}`,
         `progression: ${strategy.formatTier3Summary(campaign?.player, campaign?.world?.powerSystem)}`,
-        `inventory_load: ${enc.mode === 'weight' ? `${enc.usedWeight}/${enc.maxWeight} wt` : `${enc.usedSlots}/${enc.maxSlots} slots`}${enc.overencumbered ? ' [OVERENCUMBERED]' : ''}`,
-        `equipped: ${equipped.length ? equipped.join(', ') : 'None'}`,
-        `carried: ${carried.length ? carried.join(', ') : 'Empty'}`,
-        ...buildFeatureTier3Lines(campaign),
     ];
 
+    if (inventoryOn) {
+        lines.push(
+            `inventory_load: ${enc.mode === 'weight' ? `${enc.usedWeight}/${enc.maxWeight} wt` : `${enc.usedSlots}/${enc.maxSlots} slots`}${enc.overencumbered ? ' [OVERENCUMBERED]' : ''}`,
+            `equipped: ${equipped.length ? equipped.join(', ') : 'None'}`,
+            `carried: ${carried.length ? carried.join(', ') : 'Empty'}`,
+        );
+    }
+
+    lines.push(...buildFeatureTier3Lines(campaign));
+
     if (presentStandings.length > 0) lines.push(`npc_standings: ${presentStandings.join(' | ')}`);
-    if (contraband.violations.length > 0) {
+    if (geopoliticsOn && inventoryOn && contraband.violations.length > 0) {
         lines.push(
             `contraband_alerts: ${contraband.violations.map((v) => `${v.itemName} violates "${v.lawTitle}" (${v.severity})`).join('; ')}`,
         );

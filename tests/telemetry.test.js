@@ -101,7 +101,7 @@ describe('Phase 4: Cache Telemetry, Prefix Drift Detection, Multi-Profile Routin
 
         expect(mockBridge.state.generateRawLog[0].connectionProfile).toBe('prof_fast_sidecar');
         expect(mockBridge.state.generateRawLog[1].connectionProfile).toBe('prof_local_8b');
-        expect(mockBridge.listConnectionProfiles()).toHaveLength(2);
+        expect(mockBridge.listConnectionProfiles()).toHaveLength(3);
     });
 
     it('handles optional NPC portrait & map backdrop media hooks gracefully when enabled or unavailable', async () => {

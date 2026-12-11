@@ -10,7 +10,7 @@ import {
     validateCampaignState,
 } from './validators.js';
 
-export const CURRENT_SCHEMA_VERSION = 1;
+export const CURRENT_SCHEMA_VERSION = 2;
 export const EXPORT_FORMAT_ID = 'st-adventure-mode';
 
 /**
@@ -38,6 +38,15 @@ export function migrateCampaignState(raw) {
                 `Campaign schemaVersion ${version} is newer than supported version ${CURRENT_SCHEMA_VERSION}.`,
             ],
         };
+    }
+
+    // Forward-migrate schema v1 -> v2 (standalone chat mode)
+    if (version < 2) {
+        if (!working.status) working.status = 'active';
+        if (!working.chat || typeof working.chat !== 'object') {
+            working.chat = { messages: [], undoEntries: [] };
+        }
+        delete working.meta;
     }
 
     working.schemaVersion = CURRENT_SCHEMA_VERSION;

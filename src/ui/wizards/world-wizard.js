@@ -214,6 +214,7 @@ export function mountWorldWizard(container, { store, bridge, onToast, onComplete
                 title: draft.title.trim() || 'New World',
                 playMode: draft.playMode,
                 progressionMode: draft.progressionMode,
+                openingHook: draft.startingHook.trim(),
                 world: {
                     seed: { genre: draft.genre, tone: draft.tone, summary: draft.summary },
                     powerSystem: draft.powerSystem,
@@ -224,7 +225,7 @@ export function mountWorldWizard(container, { store, bridge, onToast, onComplete
                 },
                 npcs: draft.npcs,
             },
-            { bindToCurrentChat: true },
+            { activate: true },
         );
         if (draft.startingHook.trim()) {
             store.updateCampaign(

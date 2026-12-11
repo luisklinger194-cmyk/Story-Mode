@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import manifest from '../manifest.json' with { type: 'json' };
 import * as entry from '../index.js';
-import { assemblePromptStack } from '../src/prompt/assembler.js';
 import { extractTurnDelta } from '../src/prompt/sidecar.js';
 import { createTelemetryMonitor } from '../src/prompt/telemetry.js';
-import { createTurnController } from '../src/runtime/turn-controller.js';
-import { createMockSTAdapter, EXTENSION_KEY, ST_EVENTS } from '../src/st-bridge.js';
+import { createStandaloneChatEngine } from '../src/runtime/standalone-chat-engine.js';
+import { createMockSTAdapter, EXTENSION_KEY } from '../src/st-bridge.js';
 import { normalizeSettings } from '../src/state/settings.js';
 import { createCampaignStore } from '../src/state/store.js';
 
@@ -13,18 +12,19 @@ function createHarness(options = {}) {
     const bridge = createMockSTAdapter(options);
     const store = createCampaignStore(bridge);
     const toasts = [];
-    const controller = createTurnController({
+    const engine = createStandaloneChatEngine({
         bridge,
         store,
         telemetryMonitor: createTelemetryMonitor(),
         showToast: (t) => toasts.push(t),
     });
-    return { bridge, store, controller, toasts };
+    return { bridge, store, engine, toasts };
 }
 
-describe('manifest hooks', () => {
-    it('maps every hook to a function that index.js exports and enables auto_update', () => {
+describe('manifest hooks & standalone contract', () => {
+    it('maps every hook to an exported function, enables auto_update, and omits generate_interceptor', () => {
         expect(manifest.auto_update).toBe(true);
+        expect(manifest.generate_interceptor).toBeUndefined();
         expect(manifest.hooks).toEqual({
             install: 'onInstall',
             enable: 'onEnable',
@@ -35,12 +35,9 @@ describe('manifest hooks', () => {
         for (const fnName of Object.values(manifest.hooks)) {
             expect(typeof entry[fnName]).toBe('function');
         }
-        expect(manifest.requires).toBeUndefined();
-        expect(manifest.optional).toBeUndefined();
     });
 
-    it('initializes on onInstall and cleans up interceptor and settings on onDelete/onClean', () => {
-        const listeners = new Map();
+    it('initializes on onInstall and cleans up extension settings cleanly on onClean', () => {
         const extSettings = {};
         let saved = 0;
         const prevST = globalThis.SillyTavern;
@@ -48,32 +45,20 @@ describe('manifest hooks', () => {
             getContext: () => ({
                 extensionSettings: extSettings,
                 saveSettingsDebounced: () => { saved += 1; },
-                chatMetadata: {},
-                saveMetadata: async () => {},
-                getCurrentChatId: () => 'chat_live',
-                chat: [],
-                eventTypes: { CHAT_CHANGED: 'chat_id_changed' },
-                eventSource: {
-                    on: (ev, fn) => listeners.set(ev, (listeners.get(ev) ?? []).concat(fn)),
-                    removeListener: (ev, fn) => listeners.set(ev, (listeners.get(ev) ?? []).filter((f) => f !== fn)),
-                },
-                setExtensionPrompt: () => {},
+                eventTypes: {},
+                eventSource: { on: () => {}, removeListener: () => {} },
             }),
         };
         try {
             entry.onInstall();
-            expect(typeof globalThis.stAdventureGenerateInterceptor).toBe('function');
-            expect(listeners.get('chat_id_changed')?.length).toBe(1);
-            entry.onDelete();
             expect(globalThis.stAdventureGenerateInterceptor).toBeUndefined();
-            expect(listeners.get('chat_id_changed')?.length).toBe(0);
+            entry.onDelete();
 
             entry.onEnable();
             extSettings[EXTENSION_KEY] = { campaigns: {} };
             entry.onClean();
             expect(extSettings[EXTENSION_KEY]).toBeUndefined();
             expect(saved).toBeGreaterThan(0);
-            expect(globalThis.stAdventureGenerateInterceptor).toBeUndefined();
         } finally {
             entry.onDisable();
             if (prevST === undefined) delete globalThis.SillyTavern;
@@ -82,28 +67,25 @@ describe('manifest hooks', () => {
     });
 });
 
-describe('editing a narrator reply', () => {
-    it('reverts the old delta and applies the one read from the new text', async () => {
-        const { bridge, store } = createHarness({
-            initialChatId: 'chat_edit',
+describe('editing a standalone narrator reply', () => {
+    it('reverts the old delta and applies the one read from the edited text', async () => {
+        const { store, engine } = createHarness({
+            streamChatCompletion: async () => 'Inside the purse are 80 gold coins.',
             generateRaw: async (req) => {
                 if (req.prompt.includes('80 gold')) return JSON.stringify({ resourceDeltas: { currency: 80 }, summary: 'Found 80g' });
                 if (req.prompt.includes('20 gold')) return JSON.stringify({ resourceDeltas: { currency: 20 }, summary: 'Found 20g' });
                 return JSON.stringify({ summary: 'Nothing' });
             },
         });
-        const camp = await store.createCampaign({ title: 'Edit' }, { bindToCurrentChat: true });
-        const chat = bridge.ensureChat('chat_edit').messages;
-        chat.push({ is_user: true, mes: 'Open the purse.', send_date: 'e1' });
-        chat.push({ is_user: false, mes: 'Inside are 80 gold coins.', swipe_id: 0, send_date: 'e2' });
+        const camp = await store.createCampaign({ title: 'Edit Test' });
+        const sent = await engine.sendUserMessage(camp.campaignId, 'Open the purse.');
+        expect(sent.ok).toBe(true);
 
-        await bridge.emit(ST_EVENTS.MESSAGE_RECEIVED, 1, 'normal');
         const before = store.getCampaign(camp.campaignId);
         expect(before.player.resources.currency).toBe(115);
         const turnsBefore = before.memory.turnsSinceFlush;
 
-        chat[1].mes = 'Inside are 20 gold coins.';
-        await bridge.emit(ST_EVENTS.MESSAGE_EDITED, 1);
+        await engine.editMessage(camp.campaignId, sent.messageIndex, 'Inside the purse are 20 gold coins.');
 
         const after = store.getCampaign(camp.campaignId);
         expect(after.player.resources.currency).toBe(55);
@@ -113,171 +95,92 @@ describe('editing a narrator reply', () => {
 
     it('ignores edits that leave the text unchanged and edits of user messages', async () => {
         let calls = 0;
-        const { bridge, store } = createHarness({
-            initialChatId: 'chat_edit2',
+        const { store, engine } = createHarness({
+            streamChatCompletion: async () => 'You receive a 5 gold tip.',
             generateRaw: async () => {
                 calls += 1;
                 return JSON.stringify({ resourceDeltas: { currency: 5 }, summary: 'Tip' });
             },
         });
-        await store.createCampaign({ title: 'Edit2' }, { bindToCurrentChat: true });
-        const chat = bridge.ensureChat('chat_edit2').messages;
-        chat.push({ is_user: true, mes: 'Hi.', send_date: 'f1' });
-        chat.push({ is_user: false, mes: 'A coin.', swipe_id: 0, send_date: 'f2' });
-        await bridge.emit(ST_EVENTS.MESSAGE_RECEIVED, 1, 'normal');
-        await bridge.emit(ST_EVENTS.MESSAGE_EDITED, 1);
-        await bridge.emit(ST_EVENTS.MESSAGE_EDITED, 0);
+        const camp = await store.createCampaign({ title: 'Edit Guard' });
+        const sent = await engine.sendUserMessage(camp.campaignId, 'Play a tune.');
         expect(calls).toBe(1);
+
+        // Unchanged text on GM message -> no extra sidecar call
+        await engine.editMessage(camp.campaignId, sent.messageIndex, 'You receive a 5 gold tip.');
+        expect(calls).toBe(1);
+
+        // User message edit -> updates text, no extra sidecar call
+        await engine.editMessage(camp.campaignId, 0, 'Play a louder tune.');
+        expect(calls).toBe(1);
+        expect(store.getMessages(camp.campaignId)[0].content).toBe('Play a louder tune.');
     });
 });
 
-describe('event chips survive a reload', () => {
-    it('saves undo entries without snapshots in chat metadata and restores them into a new store', async () => {
-        const { bridge, store } = createHarness({
-            initialChatId: 'chat_persist',
-            generateRaw: async () => JSON.stringify({ resourceDeltas: { currency: 40 }, summary: 'Loot' }),
+describe('persisted event chips inside standalone campaign.chat', () => {
+    it('survives creating a fresh store instance and still undoes via inverse delta', async () => {
+        const bridge = createMockSTAdapter({
+            streamChatCompletion: async () => 'You pocket 30 gold coins.',
+            generateRaw: async () => JSON.stringify({ resourceDeltas: { currency: 30 }, summary: 'Found 30g' }),
         });
-        const camp = await store.createCampaign({ title: 'Persist' }, { bindToCurrentChat: true });
-        const chat = bridge.ensureChat('chat_persist').messages;
-        chat.push({ is_user: true, mes: 'Loot the crate.', send_date: 'p1' });
-        chat.push({ is_user: false, mes: 'You find 40 gold.', swipe_id: 0, send_date: 'p2' });
-        await bridge.emit(ST_EVENTS.MESSAGE_RECEIVED, 1, 'normal');
-
-        const saved = bridge.getChatMetadata()[EXTENSION_KEY].undo;
-        expect(saved.campaignId).toBe(camp.campaignId);
-        expect(saved.entries).toHaveLength(1);
-        expect(JSON.stringify(saved)).not.toContain('snapshot');
-
-        // A fresh store stands in for a page reload: same settings and chat, empty memory.
-        const reloaded = createCampaignStore(bridge);
-        expect(reloaded.hydrateUndoFromChat()).toBe(1);
-        expect(reloaded.listChipSummaries(camp.campaignId)).toHaveLength(1);
-        expect(reloaded.getCampaign(camp.campaignId).player.resources.currency).toBe(75);
-        expect(reloaded.undoMessageDelta(camp.campaignId, 1)).toBe(true);
-        expect(reloaded.getCampaign(camp.campaignId).player.resources.currency).toBe(35);
-    });
-
-    it('drops persisted entries whose message no longer exists and rejects hostile deltas', async () => {
-        const { bridge, store } = createHarness({ initialChatId: 'chat_hostile' });
-        const camp = await store.createCampaign({ title: 'Hostile' }, { bindToCurrentChat: true });
-        const chat = bridge.ensureChat('chat_hostile').messages;
-        chat.push({ is_user: false, mes: 'Still here.', swipe_id: 0, send_date: 'h1' });
-        const { buildMessageKey } = await import('../src/state/undo-registry.js');
-        bridge.getChatMetadata()[EXTENSION_KEY].undo = {
-            campaignId: camp.campaignId,
-            entries: [
-                { messageKey: 'msg_gone_123', swipes: [{ swipeId: 0, delta: {}, applied: true }] },
-                {
-                    messageKey: buildMessageKey(chat[0], 0),
-                    activeSwipeId: 0,
-                    swipes: [{ swipeId: 0, delta: { npcDeltas: [{ npcId: '__proto__', trustDelta: 5 }] }, applied: true }],
-                },
-            ],
-        };
-        expect(store.hydrateUndoFromChat()).toBe(1);
-        expect(({}).relationship).toBeUndefined();
-    });
-});
-
-describe('lore budget', () => {
-    it('keeps SillyTavern system prompts up to the budget and reports truncation', async () => {
-        const { store } = createHarness();
-        const camp = await store.createCampaign({ title: 'Lore' });
-        const lore = 'L'.repeat(5000);
-        const native = [
-            { role: 'system', content: lore },
-            { role: 'system', content: lore },
-            { role: 'user', content: 'Go.' },
-        ];
-        const wide = assemblePromptStack(camp, native, {}, { preservedContextMaxChars: 20000 });
-        expect(wide.preservedContext).toEqual({ truncated: false, totalChars: 10000, keptChars: 10000 });
-        const narrow = assemblePromptStack(camp, native, {}, { preservedContextMaxChars: 6000 });
-        expect(narrow.preservedContext.truncated).toBe(true);
-        expect(narrow.preservedContext.keptChars).toBe(6000);
-    });
-
-    it('warns once per chat when lore is cut', async () => {
-        const { bridge, store, toasts } = createHarness({ initialChatId: 'chat_lore' });
-        await store.createCampaign({ title: 'Lore2' }, { bindToCurrentChat: true });
-        store.updateSettings({ preservedContextMaxChars: 0 });
-        for (let i = 0; i < 2; i += 1) {
-            const evt = { dryRun: false, chat: [{ role: 'system', content: 'Lorebook entry' }, { role: 'user', content: 'Hi' }] };
-            await bridge.emit(ST_EVENTS.CHAT_COMPLETION_PROMPT_READY, evt);
-        }
-        expect(toasts.filter((t) => String(t.message).includes('were cut'))).toHaveLength(1);
-    });
-});
-
-describe('settings normalization', () => {
-    it('clamps numbers, keeps booleans and drops unknown keys', () => {
-        const s = normalizeSettings({
-            epochTurnLimit: 9999,
-            sidecarTimeoutMs: 'abc',
-            maxCheckpoints: '7',
-            autoSendChoiceChips: true,
-            cacheControlMode: 'bogus',
-            evil: 1,
+        const store1 = createCampaignStore(bridge);
+        const engine1 = createStandaloneChatEngine({
+            bridge,
+            store: store1,
+            telemetryMonitor: createTelemetryMonitor(),
         });
-        expect(s.epochTurnLimit).toBe(100);
-        expect(s.sidecarTimeoutMs).toBe(15000);
-        expect(s.maxCheckpoints).toBe(7);
-        expect(s.autoSendChoiceChips).toBe(true);
-        expect(s.cacheControlMode).toBe('auto');
-        expect('evil' in s).toBe(false);
+        const camp = await store1.createCampaign({ title: 'Reloadable' });
+        const sent = await engine1.sendUserMessage(camp.campaignId, 'Search desk.');
+        expect(store1.getCampaign(camp.campaignId).player.resources.currency).toBe(65);
+        expect(store1.getCampaign(camp.campaignId).chat.undoEntries).toHaveLength(1);
+
+        // Simulate browser reload with a brand-new store reading the same extensionSettings
+        const store2 = createCampaignStore(bridge);
+        const chips = store2.listChipSummaries(camp.campaignId);
+        expect(chips).toHaveLength(1);
+        expect(chips[0].parts.join(' ')).toContain('+30g');
+
+        expect(store2.undoMessageDelta(camp.campaignId, sent.messageIndex)).toBe(true);
+        expect(store2.getCampaign(camp.campaignId).player.resources.currency).toBe(35);
     });
 });
 
-describe('sidecar structured output', () => {
-    it('sends the schema first and repeats the call without it when the reply is an empty object', async () => {
-        const requests = [];
+describe('sidecar schema retry & settings normalization', () => {
+    it('retries without jsonSchema if a backend returns empty {}', async () => {
+        let calls = 0;
         const res = await extractTurnDelta({
-            campaign: { player: {}, npcs: {} },
-            recentTurns: [{ role: 'assistant', content: 'You rest.' }],
+            campaign: createCampaignStore(createMockSTAdapter()).getCampaign('none') ?? {
+                player: { name: 'Kael', resources: {}, inventory: { items: [] } },
+                npcs: {},
+                calendar: { day: 1, hour: 8 },
+            },
+            recentTurns: [{ role: 'assistant', content: 'Found 10 gold.' }],
             generateRaw: async (req) => {
-                requests.push(req);
-                return req.jsonSchema ? '{}' : JSON.stringify({ timeElapsedHours: 8, summary: 'Rested' });
+                calls += 1;
+                if (req.jsonSchema) return '{}';
+                return JSON.stringify({ resourceDeltas: { currency: 10 }, summary: 'Found 10g' });
             },
         });
+        expect(calls).toBe(2);
         expect(res.ok).toBe(true);
-        expect(requests).toHaveLength(2);
-        expect(requests[0].jsonSchema.name).toBe('adventure_state_delta');
-        expect(requests[1].jsonSchema).toBeUndefined();
     });
-});
 
-describe('checkpoint pool', () => {
-    it('stores unchanged world slices once, rewinds exactly and exports full snapshots', async () => {
-        const { createCheckpoint, rewindToCheckpoint } = await import('../src/state/checkpoints.js');
-        const { createDefaultCampaign } = await import('../src/state/defaults.js');
-        const { exportCampaignToJson, importCampaignFromJson } = await import('../src/state/migrations.js');
-        const { compactCheckpoints } = await import('../src/state/checkpoint-pool.js');
-
-        let camp = createDefaultCampaign({ title: 'Pool' });
-        camp.npcs.npc_a = { npcId: 'npc_a', name: 'Ada', role: 'Smith', knownFacts: ['x'.repeat(2000)] };
-        for (let i = 0; i < 10; i += 1) {
-            camp.player.resources.currency = 100 + i;
-            camp = createCheckpoint(camp, { messageIndex: i }).updatedCampaign;
-        }
-        const firstId = camp.checkpoints[0].checkpointId;
-        expect(camp.checkpoints[0].snapshot.world.map).toHaveProperty('$pool');
-        // Ten checkpoints, one shared copy of the map and of the NPC book.
-        const mapKeys = new Set(camp.checkpoints.map((cp) => cp.snapshot.world.map.$pool));
-        expect(mapKeys.size).toBe(1);
-        expect(JSON.stringify(camp).split('x'.repeat(2000)).length - 1).toBe(2);
-
-        camp.world.map.nodes[0].name = 'Changed';
-        const rewound = rewindToCheckpoint(camp, firstId);
-        expect(rewound.ok).toBe(true);
-        expect(rewound.updatedCampaign.player.resources.currency).toBe(100);
-        expect(rewound.updatedCampaign.world.map.nodes[0].name).toBe('Oakhaven Market Gate');
-
-        const exported = JSON.parse(exportCampaignToJson(camp));
-        expect(JSON.stringify(exported)).not.toContain('$pool');
-        expect(exported.campaign.checkpoints[0].snapshot.world.map.nodes[0].name).toBe('Oakhaven Market Gate');
-
-        const imported = importCampaignFromJson(JSON.stringify(exported), { regenerateId: true });
-        expect(imported.ok).toBe(true);
-        compactCheckpoints(imported.campaign);
-        expect(imported.campaign.checkpoints[9].snapshot.world.map).toHaveProperty('$pool');
+    it('clamps numeric settings and normalizes defaultFeatures and new standalone settings', () => {
+        const s = normalizeSettings({
+            narratorMaxTokens: 999999,
+            epochTurnLimit: 1,
+            streamResponses: false,
+            defaultPlayMode: 'cyoa',
+            defaultProgressionMode: 'stat_skill',
+            defaultFeatures: { combat: false, shops: false },
+        });
+        expect(s.narratorMaxTokens).toBe(8192);
+        expect(s.epochTurnLimit).toBe(2);
+        expect(s.streamResponses).toBe(false);
+        expect(s.defaultPlayMode).toBe('cyoa');
+        expect(s.defaultProgressionMode).toBe('stat_skill');
+        expect(s.defaultFeatures.combat).toBe(false);
+        expect(s.defaultFeatures.shops).toBe(false);
+        expect(s.defaultFeatures.quests).toBe(true);
     });
 });

@@ -9,6 +9,7 @@ import { applyInventoryOps } from '../engine/inventory.js';
 import { clampRelationshipScore } from '../engine/memory-books.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
 import { isSafeIdentifier, normalizeNpcStatus, SEASONS } from '../state/constants.js';
+import { isFeatureEnabled } from '../state/features.js';
 import { extractJsonPayload, validateSidecarDelta } from '../state/validators.js';
 import { applyFeatureDeltas } from './feature-deltas.js';
 import { buildFeatureSnapshot, FEATURE_SCHEMA_LINES, FEATURE_SCHEMA_PROPERTIES } from './feature-tier3.js';
@@ -270,7 +271,7 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     }
 
     // 2. Inventory Ops
-    if (Array.isArray(delta.inventoryOps) && delta.inventoryOps.length > 0) {
+    if (isFeatureEnabled(next, 'inventory') && Array.isArray(delta.inventoryOps) && delta.inventoryOps.length > 0) {
         const invResult = applyInventoryOps(next.player.inventory, delta.inventoryOps);
         next.player.inventory = invResult.updatedInventory;
         chipParts.push(...invResult.notifications);
@@ -289,7 +290,7 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
     }
 
     // 4. NPC Deltas & Mid-Epoch Stubs (guarded by isSafeIdentifier + Object.hasOwn, S1; clamped scores, B15)
-    if (Array.isArray(delta.npcDeltas)) {
+    if (isFeatureEnabled(next, 'npcMemory') && Array.isArray(delta.npcDeltas)) {
         for (const npcDelta of delta.npcDeltas) {
             if (!isSafeIdentifier(npcDelta?.npcId)) continue;
             const npcId = npcDelta.npcId.trim();
@@ -335,24 +336,28 @@ export function applyValidatedDelta(campaign, delta, options = {}) {
 
     // 5. Law & Conflict Ops
     const lc = delta.lawAndConflictOps ?? { bountyDeltas: {}, clockTicks: [] };
-    for (const [polId, amount] of Object.entries(lc.bountyDeltas ?? {})) {
-        if (!isSafeIdentifier(polId) || !amount) continue;
-        const prevBounty = Object.hasOwn(next.player.bounties, polId) ? next.player.bounties[polId] : 0;
-        const nextVal = Math.max(0, prevBounty + Math.trunc(amount));
-        if (nextVal === 0) delete next.player.bounties[polId];
-        else next.player.bounties[polId] = nextVal;
-        chipParts.push(`Bounty ${amount > 0 ? '+' : ''}${amount}g`);
+    if (isFeatureEnabled(next, 'geopolitics')) {
+        for (const [polId, amount] of Object.entries(lc.bountyDeltas ?? {})) {
+            if (!isSafeIdentifier(polId) || !amount) continue;
+            const prevBounty = Object.hasOwn(next.player.bounties, polId) ? next.player.bounties[polId] : 0;
+            const nextVal = Math.max(0, prevBounty + Math.trunc(amount));
+            if (nextVal === 0) delete next.player.bounties[polId];
+            else next.player.bounties[polId] = nextVal;
+            chipParts.push(`Bounty ${amount > 0 ? '+' : ''}${amount}g`);
+        }
     }
     let conflictCompleted = false;
-    for (const tick of lc.clockTicks ?? []) {
-        const tickRes = tickConflictClock(next, tick.conflictId, tick.delta);
-        if (tickRes.ticked) {
-            next = tickRes.updatedCampaign;
-            const clock = (next.world?.conflicts ?? []).find((c) => c.id === tick.conflictId);
-            if (clock) chipParts.push(`${clock.title} ${clock.filled}/${clock.segments}`);
-            if (tickRes.completed) {
-                conflictCompleted = true;
-                notifications.push(...tickRes.appliedEffects);
+    if (isFeatureEnabled(next, 'conflicts')) {
+        for (const tick of lc.clockTicks ?? []) {
+            const tickRes = tickConflictClock(next, tick.conflictId, tick.delta);
+            if (tickRes.ticked) {
+                next = tickRes.updatedCampaign;
+                const clock = (next.world?.conflicts ?? []).find((c) => c.id === tick.conflictId);
+                if (clock) chipParts.push(`${clock.title} ${clock.filled}/${clock.segments}`);
+                if (tickRes.completed) {
+                    conflictCompleted = true;
+                    notifications.push(...tickRes.appliedEffects);
+                }
             }
         }
     }

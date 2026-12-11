@@ -7,7 +7,9 @@ import { createNpcMemoryBook } from '../engine/memory-books.js';
 import { powerScalingStrategy } from '../engine/progression/power-scaling.js';
 import { statSkillStrategy } from '../engine/progression/stat-skill.js';
 import { resolveSnapshotWithPool } from './checkpoint-pool.js';
+import { validateCampaignChat } from './chat-schema.js';
 import { isSafeIdentifier, SEASONS } from './constants.js';
+import { normalizeFeatures } from './features.js';
 import { validatePlayerFeatures, validateRollLog, validateWorldFeatures } from './feature-validators.js';
 import {
     clampNumber,
@@ -30,6 +32,7 @@ import {
 const PLAY_MODES = new Set(['ttrpg', 'cyoa']);
 const PROGRESSION_MODES = new Set(['simple_level', 'stat_skill', 'power_scaling']);
 const ENCUMBRANCE_MODES = new Set(['slots', 'weight']);
+const CAMPAIGN_STATUSES = new Set(['setup', 'active']);
 
 /**
  * Validates the core playable slice (calendar, world, player, npcs) shared by CampaignState
@@ -197,7 +200,7 @@ export function validateCheckpoints(rawCheckpoints, progressionMode) {
 }
 
 /**
- * Validates and normalizes a complete CampaignState root object (SPEC §3.1).
+ * Validates and normalizes a complete CampaignState root object (Schema v2).
  * @param {unknown} raw
  * @returns {{ ok: true, value: Record<string, any> } | { ok: false, errors: string[] }}
  */
@@ -227,9 +230,7 @@ export function validateCampaignState(raw) {
         ? clean.progressionMode
         : 'simple_level';
     const mem = isPlainObject(clean.memory) ? clean.memory : {};
-    const meta = isPlainObject(clean.meta) ? clean.meta : {};
     const core = validateCampaignCoreSlice(clean, progressionMode);
-    // Checkpoints are validated in full form; the store compacts them into a pool again afterwards.
     const pool = isPlainObject(clean.checkpointPool) ? clean.checkpointPool : {};
     const resolvedCheckpoints = Array.isArray(clean.checkpoints)
         ? clean.checkpoints.map((cp) =>
@@ -244,24 +245,29 @@ export function validateCampaignState(raw) {
         return Math.max(acc, m ? Number(m[1]) : 0);
     }, checkpoints.length);
 
+    const updatedAt =
+        typeof clean.updatedAt === 'string' && clean.updatedAt.trim()
+            ? cleanString(clean.updatedAt, '', 60)
+            : new Date().toISOString();
+
     return {
         ok: true,
         value: {
-            schemaVersion: Math.floor(clampNumber(clean.schemaVersion, 1, 1, 100)),
+            schemaVersion: Math.floor(clampNumber(clean.schemaVersion, 2, 1, 100)),
             campaignId,
             title,
+            status: CAMPAIGN_STATUSES.has(clean.status) ? clean.status : 'active',
             playMode: PLAY_MODES.has(clean.playMode) ? clean.playMode : 'ttrpg',
             progressionMode,
-            meta: {
-                boundChatId:
-                    typeof meta.boundChatId === 'string' && meta.boundChatId.trim()
-                        ? cleanString(meta.boundChatId, '', 200)
-                        : null,
-            },
+            customInstructions: cleanString(clean.customInstructions, '', 1500),
+            openingHook: cleanString(clean.openingHook, '', 2000),
+            features: normalizeFeatures(clean.features),
+            updatedAt,
             calendar: core.calendar,
             world: core.world,
             player: core.player,
             npcs: core.npcs,
+            chat: validateCampaignChat(clean.chat),
             memory: {
                 globalChronicle: validateGlobalChronicle(mem.globalChronicle),
                 epochCounter: Math.floor(clampNumber(mem.epochCounter, 1, 1, 99999)),

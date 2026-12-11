@@ -6,6 +6,7 @@
 
 import { resolvePlayerCheck } from '../engine/conditions.js';
 import { getProgressionStrategy } from '../engine/progression/index.js';
+import { isFeatureEnabled } from '../state/features.js';
 
 /**
  * Creates the Contextual Action Strip controller.
@@ -84,28 +85,33 @@ export function createActionStripController({
                 scrollRow.append(chip);
             }
         } else {
-            const checkBtn = document.createElement('button');
-            checkBtn.type = 'button';
-            checkBtn.className = `stam-chip-btn${rollerOpen ? ' stam-btn-active' : ''}`;
-            checkBtn.textContent = '🎲 Check';
-            checkBtn.addEventListener('click', () => {
-                rollerOpen = !rollerOpen;
-                render();
-            });
+            if (isFeatureEnabled(currentCampaign, 'diceRoller')) {
+                const checkBtn = document.createElement('button');
+                checkBtn.type = 'button';
+                checkBtn.className = `stam-chip-btn${rollerOpen ? ' stam-btn-active' : ''}`;
+                checkBtn.textContent = '🎲 Check';
+                checkBtn.addEventListener('click', () => {
+                    rollerOpen = !rollerOpen;
+                    render();
+                });
+                scrollRow.append(checkBtn);
+            }
 
-            const bagBtn = document.createElement('button');
-            bagBtn.type = 'button';
-            bagBtn.className = 'stam-chip-btn';
-            bagBtn.textContent = '🎒 Bag';
-            bagBtn.addEventListener('click', () => onOpenTab('bag'));
+            if (isFeatureEnabled(currentCampaign, 'inventory')) {
+                const bagBtn = document.createElement('button');
+                bagBtn.type = 'button';
+                bagBtn.className = 'stam-chip-btn';
+                bagBtn.textContent = '🎒 Bag';
+                bagBtn.addEventListener('click', () => onOpenTab('bag'));
+                scrollRow.append(bagBtn);
+            }
 
             const sheetBtn = document.createElement('button');
             sheetBtn.type = 'button';
             sheetBtn.className = 'stam-chip-btn';
             sheetBtn.textContent = '📜 Sheet';
             sheetBtn.addEventListener('click', () => onOpenTab('character'));
-
-            scrollRow.append(checkBtn, bagBtn, sheetBtn);
+            scrollRow.append(sheetBtn);
         }
 
         const modeBtn = document.createElement('button');
@@ -321,6 +327,7 @@ export function createActionStripController({
     rootEl.append(stripEl);
 
     return {
+        stripEl,
         update({ campaign, choices = [], pendingRoll = null, autoSend = false }) {
             currentCampaign = campaign;
             currentChoices = choices;

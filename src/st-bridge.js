@@ -1,7 +1,7 @@
 /**
  * @fileoverview Sole SillyTavern integration boundary for st-adventure-mode.
- * All access to SillyTavern globals, events, persistence, generation APIs,
- * and chat DOM anchors MUST live exclusively in this module.
+ * All access to SillyTavern globals, events, persistence, streaming/raw generation APIs,
+ * and host DOM anchors MUST live exclusively in this module.
  */
 
 import { EXTENSION_KEY, sanitizeMediaUrl } from './state/constants.js';
@@ -9,44 +9,13 @@ import { EXTENSION_KEY, sanitizeMediaUrl } from './state/constants.js';
 export { EXTENSION_KEY };
 
 /**
- * Mirrors SillyTavern's extension_prompt_types enum (omitted from getContext()).
- * @readonly
- * @enum {number}
- */
-export const PROMPT_TYPES = Object.freeze({
-    NONE: -1,
-    IN_PROMPT: 0,
-    IN_CHAT: 1,
-    BEFORE_PROMPT: 2,
-});
-
-/**
- * Mirrors SillyTavern's extension_prompt_roles enum (omitted from getContext()).
- * @readonly
- * @enum {number}
- */
-export const PROMPT_ROLES = Object.freeze({
-    SYSTEM: 0,
-    USER: 1,
-    ASSISTANT: 2,
-});
-
-/**
- * Canonical SillyTavern event names consumed by st-adventure-mode.
+ * Canonical SillyTavern lifecycle events consumed by st-adventure-mode.
  * @readonly
  * @enum {string}
  */
 export const ST_EVENTS = Object.freeze({
     APP_READY: 'APP_READY',
-    GENERATION_STARTED: 'GENERATION_STARTED',
-    CHAT_COMPLETION_PROMPT_READY: 'CHAT_COMPLETION_PROMPT_READY',
-    MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
-    CHARACTER_MESSAGE_RENDERED: 'CHARACTER_MESSAGE_RENDERED',
-    CHAT_CHANGED: 'CHAT_CHANGED',
-    MESSAGE_DELETED: 'MESSAGE_DELETED',
-    MESSAGE_SWIPED: 'MESSAGE_SWIPED',
-    MESSAGE_EDITED: 'MESSAGE_EDITED',
-    MESSAGE_UPDATED: 'MESSAGE_UPDATED',
+    APP_INITIALIZED: 'APP_INITIALIZED',
 });
 
 /**
@@ -79,22 +48,34 @@ export function buildSafeSdCommand(prompt, mode = 'background') {
 }
 
 /**
- * @typedef {Object} GenerateRawRequest
- * @property {string} prompt
- * @property {string} [systemPrompt]
- * @property {Object} [jsonSchema]
- * @property {string} [connectionProfile]
- * @property {number} [maxTokens]
- * @property {AbortSignal} [signal]
+ * Escapes HTML special characters and applies minimal safe prose formatting (paragraphs, bold, italic).
+ * @param {string} text
+ * @returns {string}
  */
+export function formatSafeFallbackHtml(text) {
+    const escaped = String(text ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    const blocks = escaped.split(/\n{2,}/).filter((b) => b.trim().length > 0);
+    if (blocks.length === 0) return '';
+    return blocks
+        .map((block) => {
+            const styled = block
+                .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+                .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+                .replace(/\n/g, '<br>');
+            return `<p>${styled}</p>`;
+        })
+        .join('');
+}
 
 /** Resolves SillyTavern's context object safely without crashing outside ST. */
 function resolveLiveSTContext() {
     const st = globalThis?.SillyTavern;
     return st && typeof st.getContext === 'function' ? (st.getContext() ?? null) : null;
 }
-
-const FALLBACK_EVENT_NAMES = Object.freeze({ CHAT_CHANGED: 'chat_id_changed' });
 
 /**
  * Resolves an event name against ST's eventTypes / deprecated event_types map.
@@ -105,7 +86,55 @@ const FALLBACK_EVENT_NAMES = Object.freeze({ CHAT_CHANGED: 'chat_id_changed' });
 function resolveEventName(ctx, eventKey) {
     const map = ctx?.eventTypes ?? ctx?.event_types ?? null;
     if (map && typeof map[eventKey] === 'string') return map[eventKey];
-    return FALLBACK_EVENT_NAMES[eventKey] ?? eventKey.toLowerCase();
+    return eventKey.toLowerCase();
+}
+
+/**
+ * Consumes a SillyTavern service response (either extracted data object or async stream factory).
+ * @param {any} result
+ * @param {(partialText: string) => void} [onToken]
+ * @returns {Promise<string>}
+ */
+async function consumeServiceResult(result, onToken) {
+    if (typeof result === 'function') {
+        let finalText = '';
+        for await (const chunk of result()) {
+            const text = typeof chunk?.text === 'string' ? chunk.text : String(chunk ?? '');
+            finalText = text;
+            onToken?.(finalText);
+        }
+        return finalText;
+    }
+    if (typeof result === 'string') {
+        onToken?.(result);
+        return result;
+    }
+    const content = typeof result?.content === 'string' ? result.content : String(result?.text ?? '');
+    onToken?.(content);
+    return content;
+}
+
+/**
+ * Flattens ChatCompletion messages (including Anthropic structured content arrays) into plain text.
+ * @param {Array<Record<string, any>>} messages
+ */
+function flattenMessagesToPlain(messages) {
+    const textOf = (content) => {
+        if (typeof content === 'string') return content;
+        if (Array.isArray(content)) return content.map((p) => String(p?.text ?? '')).join('\n');
+        return String(content ?? '');
+    };
+    const systemParts = [];
+    const dialogueParts = [];
+    for (const m of messages) {
+        const txt = textOf(m.content);
+        if (m.role === 'system') systemParts.push(txt);
+        else dialogueParts.push(`${m.role === 'user' ? 'Player' : 'Game Master'}: ${txt}`);
+    }
+    return {
+        systemPrompt: systemParts.join('\n\n'),
+        prompt: dialogueParts.join('\n\n') || 'Begin the adventure.',
+    };
 }
 
 /**
@@ -117,8 +146,6 @@ export function createSTBridge(adapterOverride = null) {
 
     /** @type {Record<string, any>} */
     const fallbackSettings = {};
-    /** @type {Record<string, any>} */
-    const fallbackMetadata = {};
 
     return {
         isConnected() {
@@ -156,31 +183,13 @@ export function createSTBridge(adapterOverride = null) {
             if (typeof ctx?.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
         },
 
-        getChatMetadata() {
+        getMainApi() {
             const ctx = resolveLiveSTContext();
-            return ctx?.chatMetadata ?? ctx?.chat_metadata ?? fallbackMetadata;
-        },
-
-        async saveMetadata() {
-            const ctx = resolveLiveSTContext();
-            if (typeof ctx?.saveMetadata === 'function') await ctx.saveMetadata();
-            else if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
-        },
-
-        saveMetadataDebounced() {
-            const ctx = resolveLiveSTContext();
-            if (typeof ctx?.saveMetadataDebounced === 'function') ctx.saveMetadataDebounced();
-            else if (typeof ctx?.saveMetadata === 'function') void ctx.saveMetadata();
-        },
-
-        getCurrentChatId() {
-            const ctx = resolveLiveSTContext();
-            if (typeof ctx?.getCurrentChatId === 'function') return ctx.getCurrentChatId() ?? null;
-            return typeof ctx?.chatId === 'string' ? ctx.chatId : null;
+            return typeof ctx?.mainApi === 'string' ? ctx.mainApi : 'openai';
         },
 
         /**
-         * Enabled members of the active group chat, or an empty list outside group chats.
+         * Enabled members of an active ST group chat if available, or an empty list.
          * @returns {Array<{ name: string, avatar: string }>}
          */
         getGroupMembers() {
@@ -196,14 +205,109 @@ export function createSTBridge(adapterOverride = null) {
                 .map((c) => ({ name: c.name.trim(), avatar: String(c.avatar) }));
         },
 
-        getMainApi() {
+        /**
+         * Streams or fetches a multi-turn narrator completion directly through SillyTavern's
+         * active API connection or an optional Connection Manager profile — completely independent
+         * of SillyTavern's character chat UI.
+         * @param {Object} req
+         * @param {Array<Record<string, any>>} req.messages
+         * @param {number} [req.maxTokens]
+         * @param {boolean} [req.stream]
+         * @param {string} [req.connectionProfile]
+         * @param {AbortSignal} [req.signal]
+         * @param {(partialText: string) => void} [req.onToken]
+         * @returns {Promise<string>}
+         */
+        async streamChatCompletion(req) {
             const ctx = resolveLiveSTContext();
-            return typeof ctx?.mainApi === 'string' ? ctx.mainApi : 'openai';
-        },
+            if (!ctx) throw new Error('SillyTavern context unavailable for narration.');
+            const messages = Array.isArray(req.messages) ? req.messages : [];
+            const maxTokens =
+                typeof req.maxTokens === 'number' && Number.isFinite(req.maxTokens)
+                    ? Math.max(128, Math.min(8192, Math.floor(req.maxTokens)))
+                    : 1024;
+            const stream = req.stream !== false;
 
-        getChatMessages() {
-            const ctx = resolveLiveSTContext();
-            return Array.isArray(ctx?.chat) ? ctx.chat : [];
+            // 1. Explicit Connection Manager profile override
+            if (
+                req.connectionProfile &&
+                ctx.ConnectionManagerRequestService &&
+                typeof ctx.ConnectionManagerRequestService.sendRequest === 'function'
+            ) {
+                const res = await ctx.ConnectionManagerRequestService.sendRequest(
+                    req.connectionProfile,
+                    messages,
+                    maxTokens,
+                    { stream, signal: req.signal ?? null, includePreset: true, includeInstruct: true },
+                );
+                return consumeServiceResult(res, req.onToken);
+            }
+
+            const mainApi = typeof ctx.mainApi === 'string' ? ctx.mainApi : 'openai';
+
+            // 2. Active SillyTavern Chat Completion API
+            if (mainApi === 'openai' && ctx.ChatCompletionService && typeof ctx.ChatCompletionService.processRequest === 'function') {
+                const oai = ctx.chatCompletionSettings ?? {};
+                const model =
+                    typeof ctx.getChatCompletionModel === 'function'
+                        ? ctx.getChatCompletionModel()
+                        : (oai.openai_model || oai.claude_model || oai.openrouter_model || undefined);
+                const presetName = ctx.getPresetManager?.('openai')?.getSelectedPresetName?.() ?? null;
+                const payload = {
+                    stream,
+                    messages,
+                    model,
+                    chat_completion_source: oai.chat_completion_source,
+                    max_tokens: maxTokens,
+                    temperature: typeof oai.temp_openai === 'number' ? oai.temp_openai : undefined,
+                };
+                const res = await ctx.ChatCompletionService.processRequest(
+                    payload,
+                    { presetName },
+                    true,
+                    req.signal ?? null,
+                );
+                return consumeServiceResult(res, req.onToken);
+            }
+
+            // 3. Active SillyTavern Text Completion API
+            if (
+                mainApi === 'textgenerationwebui' &&
+                ctx.TextCompletionService &&
+                typeof ctx.TextCompletionService.processRequest === 'function'
+            ) {
+                const tg = ctx.textCompletionSettings ?? {};
+                const flat = flattenMessagesToPlain(messages);
+                const prompt = flat.systemPrompt ? `${flat.systemPrompt}\n\n${flat.prompt}\n\nGame Master:` : `${flat.prompt}\n\nGame Master:`;
+                const presetName = ctx.getPresetManager?.('textgenerationwebui')?.getSelectedPresetName?.() ?? null;
+                const res = await ctx.TextCompletionService.processRequest(
+                    {
+                        stream,
+                        prompt,
+                        max_tokens: maxTokens,
+                        api_type: tg.type,
+                    },
+                    { presetName },
+                    true,
+                    req.signal ?? null,
+                );
+                return consumeServiceResult(res, req.onToken);
+            }
+
+            // 4. Universal fallback via generateRaw
+            if (typeof ctx.generateRaw === 'function') {
+                const flat = flattenMessagesToPlain(messages);
+                const output = await ctx.generateRaw({
+                    prompt: flat.prompt,
+                    systemPrompt: flat.systemPrompt,
+                    responseLength: maxTokens,
+                });
+                const text = typeof output === 'string' ? output : String(output ?? '');
+                req.onToken?.(text);
+                return text;
+            }
+
+            throw new Error('No SillyTavern generation service is available. Check your API Connections.');
         },
 
         async generateRaw(req) {
@@ -232,8 +336,6 @@ export function createSTBridge(adapterOverride = null) {
             if (typeof ctx.generateRaw !== 'function') {
                 throw new Error('SillyTavern generateRaw API unavailable.');
             }
-            // Structured output only exists on Chat Completion. `returnInvalid` makes SillyTavern hand back
-            // unparseable text instead of '{}', so our own extractor still gets a chance at it.
             const mainApi = typeof ctx.mainApi === 'string' ? ctx.mainApi : 'openai';
             const payload = {
                 prompt: req.prompt,
@@ -247,20 +349,6 @@ export function createSTBridge(adapterOverride = null) {
             return typeof output === 'string' ? output : String(output ?? '');
         },
 
-        setExtensionPrompt(
-            key,
-            value,
-            position = PROMPT_TYPES.IN_CHAT,
-            depth = 0,
-            scan = false,
-            role = PROMPT_ROLES.SYSTEM,
-        ) {
-            const ctx = resolveLiveSTContext();
-            if (typeof ctx?.setExtensionPrompt === 'function') {
-                ctx.setExtensionPrompt(key, value, position, depth, scan, role);
-            }
-        },
-
         detectCacheControlMode() {
             const ctx = resolveLiveSTContext();
             const oai = ctx?.chatCompletionSettings;
@@ -269,21 +357,6 @@ export function createSTBridge(adapterOverride = null) {
             const model = String(oai?.openrouter_model ?? oai?.claude_model ?? '').toLowerCase();
             if (source === 'openrouter' && model.includes('claude')) return 'anthropic';
             return 'none';
-        },
-
-        setChatInput(text, autoSend = false) {
-            if (typeof document === 'undefined') return false;
-            const textarea = /** @type {HTMLTextAreaElement | null} */ (document.getElementById('send_textarea'));
-            if (!textarea) return false;
-            textarea.value = text;
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-            textarea.dispatchEvent(new Event('change', { bubbles: true }));
-            textarea.focus();
-            if (autoSend) {
-                const sendBtn = document.getElementById('send_but');
-                if (sendBtn instanceof HTMLElement) sendBtn.click();
-            }
-            return true;
         },
 
         listConnectionProfiles() {
@@ -310,25 +383,42 @@ export function createSTBridge(adapterOverride = null) {
             return sanitizeMediaUrl(pipe);
         },
 
+        formatMessageHtml(text) {
+            const libs = globalThis?.SillyTavern?.libs;
+            if (libs?.showdown?.Converter && libs?.DOMPurify?.sanitize) {
+                try {
+                    const conv = new libs.showdown.Converter({ simpleLineBreaks: true, strikethrough: true });
+                    return libs.DOMPurify.sanitize(conv.makeHtml(String(text ?? '')));
+                } catch {
+                    // Fall through to safe HTML formatter
+                }
+            }
+            return formatSafeFallbackHtml(text);
+        },
+
+        /** Closes any unpinned open SillyTavern top-bar drawers when entering Story Mode. */
+        closeOpenSTDrawers() {
+            if (typeof document === 'undefined') return;
+            const openDrawers = document.querySelectorAll('#top-settings-holder .openDrawer:not(.pinnedOpen)');
+            for (const drawer of openDrawers) {
+                const toggle = drawer.parentElement?.querySelector('.drawer-toggle');
+                if (toggle instanceof HTMLElement) toggle.click();
+            }
+        },
+
         getDomAnchors() {
             if (typeof document === 'undefined') {
                 return {
-                    chatContainer: null,
-                    sendForm: null,
-                    sendTextarea: null,
+                    topSettingsHolder: null,
+                    sheld: null,
                     settingsContainer: null,
-                    getMessageElement: () => null,
                 };
             }
             return {
-                chatContainer: document.getElementById('chat'),
-                sendForm: document.getElementById('send_form'),
-                sendTextarea: /** @type {HTMLTextAreaElement | null} */ (document.getElementById('send_textarea')),
+                topSettingsHolder: document.getElementById('top-settings-holder'),
+                sheld: document.getElementById('sheld'),
                 settingsContainer:
                     document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings'),
-                getMessageElement(mesId) {
-                    return document.querySelector(`#chat .mes[mesid="${mesId}"]`);
-                },
             };
         },
     };

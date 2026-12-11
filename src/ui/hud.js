@@ -4,6 +4,7 @@
  */
 
 import { evaluateJurisdictionStatus } from '../engine/geopolitics.js';
+import { isFeatureEnabled } from '../state/features.js';
 
 /**
  * Checks whether any active uncompleted Conflict Clock is >= 75% full.
@@ -11,24 +12,36 @@ import { evaluateJurisdictionStatus } from '../engine/geopolitics.js';
  * @returns {boolean}
  */
 function hasUrgentConflict(campaign) {
+    if (!isFeatureEnabled(campaign, 'conflicts')) return false;
     const conflicts = Array.isArray(campaign?.world?.conflicts) ? campaign.world.conflicts : [];
     return conflicts.some((c) => c && !c.completed && c.segments > 0 && c.filled / c.segments >= 0.75);
 }
 
 /**
- * Creates the Slim Top HUD + Toast controller.
+ * Creates the Slim Top HUD + Toast controller inside the standalone workspace.
  * @param {Object} options
  * @param {HTMLElement} options.rootEl
  * @param {Element | null} [options.scrollContainer]
  * @param {(tab: 'character' | 'bag' | 'world' | 'codex') => void} options.onOpenTab
+ * @param {() => void} [options.onOpenLobby]
+ * @param {() => void} [options.onOpenStudio]
  */
-export function createHudController({ rootEl, scrollContainer = null, onOpenTab }) {
+export function createHudController({ rootEl, scrollContainer = null, onOpenTab, onOpenLobby, onOpenStudio }) {
     const hudEl = document.createElement('header');
     hudEl.className = 'stam-hud';
     hudEl.setAttribute('aria-label', 'Adventure Mode HUD');
 
     const rowEl = document.createElement('div');
     rowEl.className = 'stam-hud-row';
+
+    // Pill 0: Back to Lobby
+    const lobbyBtn = document.createElement('button');
+    lobbyBtn.type = 'button';
+    lobbyBtn.className = 'stam-hud-pill stam-hud-pill-back';
+    lobbyBtn.setAttribute('aria-label', 'Open Adventure Lobby');
+    lobbyBtn.title = 'Adventures Lobby';
+    lobbyBtn.textContent = '←';
+    lobbyBtn.addEventListener('click', () => onOpenLobby?.());
 
     // Pill 1: Location + Law Status
     const locBtn = document.createElement('button');
@@ -69,15 +82,15 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
     calBtn.append(calSpan, conflictDot);
     calBtn.addEventListener('click', () => onOpenTab('world'));
 
-    // Pill 4: Campaign Switcher / Settings / Cache Icon
+    // Pill 4: Studio / Settings / Cache Icon
     const menuBtn = document.createElement('button');
     menuBtn.type = 'button';
     menuBtn.className = 'stam-hud-pill stam-hud-pill-menu';
-    menuBtn.setAttribute('aria-label', 'Campaign saves and settings');
+    menuBtn.setAttribute('aria-label', 'Campaign saves, studio and settings');
     menuBtn.textContent = '☰';
-    menuBtn.addEventListener('click', () => onOpenTab('codex'));
+    menuBtn.addEventListener('click', () => (onOpenStudio ? onOpenTab('codex') : onOpenTab('codex')));
 
-    rowEl.append(locBtn, statsBtn, calBtn, menuBtn);
+    rowEl.append(lobbyBtn, locBtn, statsBtn, calBtn, menuBtn);
     hudEl.append(rowEl);
 
     // Non-blocking toast container
@@ -87,14 +100,11 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
 
     rootEl.append(hudEl, toastStack);
 
-    // Auto-hide HUD on scroll-up / reveal on scroll-down
+    // Auto-hide HUD only if an external scroll container is supplied
     let lastScrollTop = 0;
-    const scrollTarget = scrollContainer ?? window;
     const onScroll = () => {
-        const current =
-            scrollTarget === window
-                ? window.scrollY
-                : /** @type {Element} */ (scrollTarget).scrollTop;
+        if (!scrollContainer) return;
+        const current = scrollContainer.scrollTop;
         if (current > 48 && current < lastScrollTop - 8) {
             hudEl.classList.add('stam-hud-hidden');
         } else if (current <= 24 || current > lastScrollTop + 8) {
@@ -102,18 +112,22 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
         }
         lastScrollTop = current;
     };
-    scrollTarget.addEventListener('scroll', onScroll, { passive: true });
+    scrollContainer?.addEventListener('scroll', onScroll, { passive: true });
 
     /**
-     * Renders current campaign state and optional live cache telemetry into the 4 HUD pills.
+     * Renders current campaign state and optional live cache telemetry into the HUD pills.
      * @param {Record<string, any>} campaign
      * @param {Record<string, any> | null} [telemetry]
      */
     function render(campaign, telemetry = null) {
         const status = evaluateJurisdictionStatus(campaign);
+        const geoOn = isFeatureEnabled(campaign, 'geopolitics');
+        lawDot.style.display = geoOn ? 'inline-block' : 'none';
         lawDot.className = `stam-dot stam-dot-${status.hudTone}`;
-        locLabel.textContent = status.node?.name ?? 'Unknown';
-        locBtn.title = `${status.node?.name ?? 'Unknown'} — ${status.label} (${status.heatLevel})`;
+        locLabel.textContent = status.node?.name ?? campaign.title ?? 'Adventure';
+        locBtn.title = geoOn
+            ? `${status.node?.name ?? 'Unknown'} — ${status.label} (${status.heatLevel})`
+            : (status.node?.name ?? campaign.title);
 
         const res = campaign?.player?.resources ?? { hp: 0, maxHp: 0, energy: 0, maxEnergy: 0 };
         const prog = campaign?.player?.progression ?? {};
@@ -189,7 +203,7 @@ export function createHudController({ rootEl, scrollContainer = null, onOpenTab 
     }
 
     function destroy() {
-        scrollTarget.removeEventListener('scroll', onScroll);
+        scrollContainer?.removeEventListener('scroll', onScroll);
         hudEl.remove();
         toastStack.remove();
     }

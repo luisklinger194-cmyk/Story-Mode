@@ -9,6 +9,7 @@ import {
     buildDiplomacyMatrixRows,
     evaluateJurisdictionStatus,
 } from '../../engine/geopolitics.js';
+import { isFeatureEnabled } from '../../state/features.js';
 import { createMapEditorRenderer } from './world-map-editor.js';
 import { createWorldMapRenderer } from './world-svg-map.js';
 
@@ -95,15 +96,31 @@ export function createWorldTabRenderer() {
         const { campaign, onTravel, onTickConflict, onAdvanceDays, onGenerateBackdrop } = deps;
         container.replaceChildren();
 
+        const available = [
+            ...(isFeatureEnabled(campaign, 'worldMap') ? [{ id: 'map', label: 'Map' }] : []),
+            ...(isFeatureEnabled(campaign, 'geopolitics')
+                ? [
+                      { id: 'factions', label: 'Factions' },
+                      { id: 'laws', label: 'Laws' },
+                  ]
+                : []),
+            ...(isFeatureEnabled(campaign, 'conflicts') ? [{ id: 'conflicts', label: 'Conflicts' }] : []),
+            ...(deps.store && isFeatureEnabled(campaign, 'worldMap') ? [{ id: 'edit', label: 'Edit map' }] : []),
+        ];
+        if (available.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'stam-card stam-muted';
+            empty.textContent = 'World Map, Factions, and Conflicts are disabled for this adventure. Enable them in Adventure Studio.';
+            container.append(empty);
+            return;
+        }
+        if (!available.some((e) => e.id === subTab)) {
+            subTab = /** @type {any} */ (available[0].id);
+        }
+
         const switcher = document.createElement('div');
         switcher.className = 'stam-filter-bar';
-        for (const entry of [
-            { id: 'map', label: 'Map' },
-            { id: 'factions', label: 'Factions' },
-            { id: 'laws', label: 'Laws' },
-            { id: 'conflicts', label: 'Conflicts' },
-            ...(deps.store ? [{ id: 'edit', label: 'Edit map' }] : []),
-        ]) {
+        for (const entry of available) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = `stam-filter-btn${subTab === entry.id ? ' stam-btn-active' : ''}`;
@@ -123,7 +140,11 @@ export function createWorldTabRenderer() {
         container.append(body);
 
         if (subTab === 'map') {
-            renderMap(body, { campaign, onTravel, onGenerateBackdrop });
+            renderMap(body, {
+                campaign,
+                onTravel,
+                onGenerateBackdrop: isFeatureEnabled(campaign, 'mediaGeneration') ? onGenerateBackdrop : undefined,
+            });
         } else if (subTab === 'factions') {
             renderFactionsSubTab(body, campaign);
         } else if (subTab === 'laws') {
@@ -133,7 +154,8 @@ export function createWorldTabRenderer() {
                 campaign,
                 store: deps.store,
                 onToast: deps.onToast,
-                rerender: () => renderWorldTab(container, { ...deps, campaign: deps.store.getBoundCampaign() ?? campaign }),
+                rerender: () =>
+                    renderWorldTab(container, { ...deps, campaign: deps.store.getActiveCampaign() ?? campaign }),
             });
         } else {
             renderConflictsSubTab(body, { campaign, onTickConflict, onAdvanceDays });
