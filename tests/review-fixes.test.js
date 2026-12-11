@@ -23,13 +23,62 @@ function createHarness(options = {}) {
 }
 
 describe('manifest hooks', () => {
-    it('maps every hook to a function that index.js exports', () => {
-        expect(manifest.hooks).toEqual({ disable: 'onDisable', clean: 'onClean' });
+    it('maps every hook to a function that index.js exports and enables auto_update', () => {
+        expect(manifest.auto_update).toBe(true);
+        expect(manifest.hooks).toEqual({
+            install: 'onInstall',
+            enable: 'onEnable',
+            disable: 'onDisable',
+            delete: 'onDelete',
+            clean: 'onClean',
+        });
         for (const fnName of Object.values(manifest.hooks)) {
             expect(typeof entry[fnName]).toBe('function');
         }
         expect(manifest.requires).toBeUndefined();
         expect(manifest.optional).toBeUndefined();
+    });
+
+    it('initializes on onInstall and cleans up interceptor and settings on onDelete/onClean', () => {
+        const listeners = new Map();
+        const extSettings = {};
+        let saved = 0;
+        const prevST = globalThis.SillyTavern;
+        globalThis.SillyTavern = {
+            getContext: () => ({
+                extensionSettings: extSettings,
+                saveSettingsDebounced: () => { saved += 1; },
+                chatMetadata: {},
+                saveMetadata: async () => {},
+                getCurrentChatId: () => 'chat_live',
+                chat: [],
+                eventTypes: { CHAT_CHANGED: 'chat_id_changed' },
+                eventSource: {
+                    on: (ev, fn) => listeners.set(ev, (listeners.get(ev) ?? []).concat(fn)),
+                    removeListener: (ev, fn) => listeners.set(ev, (listeners.get(ev) ?? []).filter((f) => f !== fn)),
+                },
+                setExtensionPrompt: () => {},
+            }),
+        };
+        try {
+            entry.onInstall();
+            expect(typeof globalThis.stAdventureGenerateInterceptor).toBe('function');
+            expect(listeners.get('chat_id_changed')?.length).toBe(1);
+            entry.onDelete();
+            expect(globalThis.stAdventureGenerateInterceptor).toBeUndefined();
+            expect(listeners.get('chat_id_changed')?.length).toBe(0);
+
+            entry.onEnable();
+            extSettings[EXTENSION_KEY] = { campaigns: {} };
+            entry.onClean();
+            expect(extSettings[EXTENSION_KEY]).toBeUndefined();
+            expect(saved).toBeGreaterThan(0);
+            expect(globalThis.stAdventureGenerateInterceptor).toBeUndefined();
+        } finally {
+            entry.onDisable();
+            if (prevST === undefined) delete globalThis.SillyTavern;
+            else globalThis.SillyTavern = prevST;
+        }
     });
 });
 

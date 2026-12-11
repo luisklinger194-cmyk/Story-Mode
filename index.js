@@ -13,7 +13,7 @@ import { createActionStripController } from './src/ui/action-strip.js';
 import { createBottomSheetController } from './src/ui/bottom-sheet.js';
 import { stageSummary } from './src/ui/dom.js';
 import { createHudController, renderEventChip } from './src/ui/hud.js';
-import { renderSettingsLauncher } from './src/ui/settings-launcher.js';
+import { removeSettingsLauncher, renderSettingsLauncher } from './src/ui/settings-launcher.js';
 import { createBagTabRenderer } from './src/ui/tabs/bag-tab.js';
 import { renderCharacterTab } from './src/ui/tabs/character-tab.js';
 import { createCodexTabRenderer } from './src/ui/tabs/codex-tab.js';
@@ -318,28 +318,33 @@ export function initAdventureMode(options = {}) {
             unsubStore();
             turnController.destroy();
             unmountUiShell();
+            removeSettingsLauncher(bridge.getDomAnchors().settingsContainer);
         },
     };
 }
 
 /** @type {ReturnType<typeof initAdventureMode> | null} */
 let liveInstance = null;
+/** @type {(() => void) | null} */
+let unsubAppReady = null;
+const autoBridge = createSTBridge();
 
+function ensureLiveInstance() {
+    if (!liveInstance && autoBridge.isConnected()) liveInstance = initAdventureMode({ bridge: autoBridge });
+    return liveInstance;
+}
+export function onInstall() { ensureLiveInstance(); }
+export function onEnable() { ensureLiveInstance(); }
 export function onDisable() {
+    unsubAppReady?.();
+    unsubAppReady = null;
     liveInstance?.destroy();
     liveInstance = null;
 }
-
+export function onDelete() { onDisable(); }
 export function onClean() {
-    const bridge = createSTBridge();
-    delete bridge.getExtensionSettings()[EXTENSION_KEY];
-    bridge.saveSettingsDebounced();
+    delete autoBridge.getExtensionSettings()[EXTENSION_KEY];
+    autoBridge.saveSettingsDebounced();
     onDisable();
 }
-
-const autoBridge = createSTBridge();
-if (autoBridge.isConnected()) {
-    autoBridge.on(ST_EVENTS.APP_READY, () => {
-        if (!liveInstance) liveInstance = initAdventureMode({ bridge: autoBridge });
-    });
-}
+if (autoBridge.isConnected()) unsubAppReady = autoBridge.on(ST_EVENTS.APP_READY, ensureLiveInstance);

@@ -15,11 +15,11 @@ This is version 0.1.0. The automated tests run against a mock of SillyTavern, an
 
 ## Installation
 
-1. In SillyTavern, open the Extensions panel and choose "Install extension".
+1. In SillyTavern, open the **Extensions** panel and choose **Install extension**.
 2. Paste `https://github.com/luisklinger194-cmyk/Story-Mode` and confirm.
-3. Reload the page. A "Story / Adventure Mode" card appears among the extension settings.
+3. A **Story / Adventure Mode** card appears in the Extensions settings panel (reload the page if it does not appear immediately on older SillyTavern builds).
 
-There is no build step. The extension is plain ES modules and CSS.
+SillyTavern checks this repository for updates automatically (`auto_update: true`). There is no build step—the extension is plain browser-native ES modules and CSS.
 
 ## Getting started
 

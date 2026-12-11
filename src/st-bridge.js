@@ -94,6 +94,8 @@ function resolveLiveSTContext() {
     return st && typeof st.getContext === 'function' ? (st.getContext() ?? null) : null;
 }
 
+const FALLBACK_EVENT_NAMES = Object.freeze({ CHAT_CHANGED: 'chat_id_changed' });
+
 /**
  * Resolves an event name against ST's eventTypes / deprecated event_types map.
  * @param {Record<string, any> | null} ctx
@@ -103,7 +105,7 @@ function resolveLiveSTContext() {
 function resolveEventName(ctx, eventKey) {
     const map = ctx?.eventTypes ?? ctx?.event_types ?? null;
     if (map && typeof map[eventKey] === 'string') return map[eventKey];
-    return eventKey.toLowerCase();
+    return FALLBACK_EVENT_NAMES[eventKey] ?? eventKey.toLowerCase();
 }
 
 /**
@@ -322,7 +324,8 @@ export function createSTBridge(adapterOverride = null) {
                 chatContainer: document.getElementById('chat'),
                 sendForm: document.getElementById('send_form'),
                 sendTextarea: /** @type {HTMLTextAreaElement | null} */ (document.getElementById('send_textarea')),
-                settingsContainer: document.getElementById('extensions_settings2'),
+                settingsContainer:
+                    document.getElementById('extensions_settings2') ?? document.getElementById('extensions_settings'),
                 getMessageElement(mesId) {
                     return document.querySelector(`#chat .mes[mesid="${mesId}"]`);
                 },

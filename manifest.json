@@ -4,8 +4,12 @@
   "js": "index.js",
   "css": "style.css",
   "generate_interceptor": "stAdventureGenerateInterceptor",
+  "auto_update": true,
   "hooks": {
+    "install": "onInstall",
+    "enable": "onEnable",
     "disable": "onDisable",
+    "delete": "onDelete",
     "clean": "onClean"
   },
   "author": "luisklinger194-cmyk",

@@ -105,3 +105,11 @@ export function renderSettingsLauncher(settingsRoot, { store, onOpenSaves, onOpe
 
     card.append(title, status, btnRow);
 }
+
+/**
+ * Removes the Adventure Mode launcher card from SillyTavern's extensions panel.
+ * @param {Element | null} settingsRoot
+ */
+export function removeSettingsLauncher(settingsRoot) {
+    settingsRoot?.querySelector('.stam-settings-launcher')?.remove();
+}
